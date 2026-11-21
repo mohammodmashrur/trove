@@ -259,7 +259,7 @@ struct MetaDetailView: View {
                 }
                 .frame(width: 190)
             }
-            .scaleEffect(f ? 1.07 : 1).animation(.spring(response: 0.32, dampingFraction: 0.62), value: f)
+            .scaleEffect(f ? 1.07 : 1).animation(Theme.Motion.focusPop, value: f)
         }
     }
 

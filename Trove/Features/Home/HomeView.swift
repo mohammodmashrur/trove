@@ -59,6 +59,8 @@ struct HomeView: View {
     @State private var shuffleID = UUID()
     @State private var allEntries: [BandEntry] = []
     @State private var tints: [String: TitleTint] = [:]
+    /// Titles already watched through, as a set (see `isWatched`).
+    @State private var finishedIds: Set<String> = []
     @State private var path = NavigationPath()
     @State private var showSources = false
     @State private var showSearch = false
@@ -69,6 +71,8 @@ struct HomeView: View {
     @State private var debugAddAddon = false
     #endif
     @FocusState private var focused: Focus?
+    /// Reduce Motion turns the shelf sweep into a plain fade (see `shelf` and `rowsSection`).
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// Seconds each banner slide stays up before sliding to the next.
     private static let slideInterval: Duration = .seconds(9)
 
@@ -162,7 +166,9 @@ struct HomeView: View {
         }
         .task(id: store.addons.map(\.id)) { await loadFeed() }
         // "My next watch": recomputed when your viewing, library or account changes.
-        .task(id: "\(resume.entries.count)-\(library.items.count)-\(sync.lastSynced?.timeIntervalSince1970 ?? 0)") {
+        .task(id: "\(resume.revision)-\(library.items.count)-\(sync.lastSynced?.timeIntervalSince1970 ?? 0)") {
+            refreshFinished()
+            refreshShelf()
             nextUp = await NextUpPlanner.compute(library: library, resume: resume, sync: sync)
         }
         .task(id: entries.count) {
@@ -176,6 +182,8 @@ struct HomeView: View {
         .onChange(of: entries.isEmpty) { _, empty in
             if !empty { focused = .resume }
         }
+        .onChange(of: category) { _, _ in refreshShelf() }
+        .onChange(of: shuffleID) { _, _ in refreshShelf() }
         // The hero is whatever tile you're on: focus a shelf tile and the banner becomes that title (after a short settle,
         // so flicking through the row doesn't thrash the artwork).
         .onChange(of: focused) { _, now in
@@ -300,7 +308,9 @@ struct HomeView: View {
 
     private func metaRow(_ e: BandEntry) -> some View {
         HStack(spacing: 14) {
-            let parts = [e.item.releaseInfo.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-–— ")) }, e.item.imdbRating.map { "★ \($0)" }].compactMap { $0 }.filter { !$0.isEmpty }
+            // `imdbRating` can arrive as an empty string, which used to render as a lone star.
+            let rating = e.item.imdbRating.flatMap { $0.isEmpty ? nil : "★ \($0)" }
+            let parts = [e.item.releaseInfo.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "-–— ")) }, rating].compactMap { $0 }.filter { !$0.isEmpty }
             ForEach(Array(parts.enumerated()), id: \.offset) { i, p in
                 if i > 0 { Text("·") }
                 Text(p)
@@ -390,16 +400,31 @@ struct HomeView: View {
         .focusSection()
     }
 
+    /// The shelf's titles, worked out when the tab or the feed changes rather than on every body
+    /// evaluation. It filters the whole pool and sorts it, and the body re-runs on every focus move.
+    @State private var shelfCache: [BandEntry] = []
+
+    private func refreshShelf() { shelfCache = shelfEntries }
+
     private var shelfEntries: [BandEntry] {
-        let list: [BandEntry]
+        var list: [BandEntry]
         switch category {
         case "Movies": list = (rows.first { $0.id == "new-movies" }?.entries ?? []) + allEntries.filter { $0.item.type == "movie" }
         case "Series": list = (rows.first { $0.id == "new-series" }?.entries ?? []) + allEntries.filter { $0.item.type == "series" }
         case "Anime": list = allEntries.filter { $0.item.type == "anime" }
         default: list = entries
         }
-        var seenIds = Set<String>()
-        return Array(list.filter { seenIds.insert($0.item.id).inserted }.prefix(30))
+        var seenIds = TitleDedup()
+        list = list.filter { seenIds.insert($0.item) }
+        // These tabs promise "new releases first", but only the first handful came from the new-releases
+        // row; the rest was the pool in whatever order it happened to be in. Order the whole tab by year.
+        if category == "Movies" || category == "Series" {
+            list = list.enumerated().sorted {
+                let a = Int($0.element.item.year ?? "") ?? 0, b = Int($1.element.item.year ?? "") ?? 0
+                return a != b ? a > b : $0.offset < $1.offset
+            }.map(\.element)
+        }
+        return Array(list.prefix(30))
     }
 
     /// Which row a tab's "See all" opens.
@@ -433,10 +458,13 @@ struct HomeView: View {
         }
     }
 
-    /// Watched through: the account says so, or a film was played to the end here.
-    private func isWatched(_ item: MetaItem) -> Bool {
-        sync.watchedIds.contains(item.id)
-            || (item.type != "series" && resume.entries.contains { $0.metaId == item.id && $0.isFinished })
+    /// Watched through: the account says so, or a film was played to the end here. Held as a set because
+    /// every tile asks, on every focus move; scanning the resume list per tile was O(tiles x history).
+    private func isWatched(_ item: MetaItem) -> Bool { finishedIds.contains(item.id) }
+
+    private func refreshFinished() {
+        finishedIds = sync.watchedIds.union(
+            resume.entries.lazy.filter { $0.type != "series" && $0.isFinished }.map(\.metaId))
     }
 
     private var shelf: some View {
@@ -461,16 +489,18 @@ struct HomeView: View {
                             .buttonStyle(BareStyle()).focusEffectDisabled().focused($focused, equals: .tile(r.metaId)).id(r.metaId)
                         }
                     } else {
-                        ForEach(Array(shelfEntries.enumerated()), id: \.element.id) { i, e in
+                        // `selected` walks two arrays; reading it per tile made the shelf quadratic.
+                        let selId = selected?.id
+                        ForEach(Array(shelfCache.enumerated()), id: \.element.id) { i, e in
                             Button { path.append(MetaRoute(addon: e.addon, item: e.item)) } label: {
                                 LandscapeTile(image: e.item.landscapeArt, fallback: e.item.poster, title: e.item.name, metaId: e.item.id, year: e.item.year, watched: isWatched(e.item), width: 236, index: i, onFocus: { snap(proxy, e.id) })
                             }
                             .buttonStyle(BareStyle()).focusEffectDisabled().focused($focused, equals: .tile(e.id)).id(e.id)
                             // The tile for the title in the hero pops up a little, so you can see what's selected.
-                            .scaleEffect(e.id == selected?.id ? 1.07 : 1)
-                            .offset(y: e.id == selected?.id ? -10 : 0)
-                            .shadow(color: tint.accent.opacity(e.id == selected?.id ? 0.4 : 0), radius: 18, y: 10)
-                            .animation(.spring(response: 0.42, dampingFraction: 0.62), value: selected?.id)
+                            .scaleEffect(e.id == selId ? 1.07 : 1)
+                            .offset(y: e.id == selId ? -10 : 0)
+                            .shadow(color: tint.accent.opacity(e.id == selId ? 0.4 : 0), radius: 18, y: 10)
+                            .animation(.spring(response: 0.42, dampingFraction: 0.62), value: selId)
                         }
                     }
                 }
@@ -483,8 +513,8 @@ struct HomeView: View {
             .focusSection()
             .id(shuffleID)
             .opacity(shuffleOut ? 0 : 1)
-            .offset(x: shuffleOut ? -110 : 0)
-            .scaleEffect(shuffleOut ? 0.93 : 1, anchor: .leading)
+            .offset(x: shuffleOut && !reduceMotion ? -110 : 0)
+            .scaleEffect(shuffleOut && !reduceMotion ? 0.93 : 1, anchor: .leading)
         }
     }
 
@@ -530,6 +560,34 @@ struct HomeView: View {
     /// The focused tile slides to the left, under the selector, and the row moves instead of the selector.
     private func snap(_ proxy: ScrollViewProxy, _ id: String) {
         withAnimation(.smooth(duration: 0.38)) { proxy.scrollTo(id, anchor: .leading) }
+    }
+
+    /// What you watched lately, finished or not, so a title is easy to find again. Titles still part-watched
+    /// live in "Continue watching" instead, so the two rows never hold the same thing.
+    private var recentRow: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            HStack(alignment: .firstTextBaseline, spacing: 14) {
+                Text("Recently watched").font(Theme.Font.display(40)).foregroundStyle(Theme.bone)
+                Text("back to where you've been").font(Theme.Font.ui(21)).foregroundStyle(Theme.ash)
+            }
+            .padding(.horizontal, Theme.Spacing.edgePadding)
+            ScrollViewReader { proxy in
+            ScrollView(.horizontal, showsIndicators: false) {
+                LazyHStack(alignment: .top, spacing: 22) {
+                    ForEach(Array(resume.recentlyWatched.prefix(20).enumerated()), id: \.element.id) { i, r in
+                        Button { openFromResume(r) } label: {
+                            LandscapeTile(image: r.landscapeArt, fallback: r.artwork, title: r.name, metaId: r.metaId,
+                                          watched: r.isFinished, index: i, onFocus: { snap(proxy, r.id) })
+                        }
+                        .buttonStyle(BareStyle()).focusEffectDisabled().id(r.id)
+                    }
+                }
+                .padding(.vertical, 14)
+            }
+            .contentMargins(.horizontal, Theme.Spacing.edgePadding, for: .scrollContent)
+            }
+            .shelfEdgeFade()
+        }
     }
 
     /// Episodes released in the last few weeks, from the shows you watch or saved: the top of Home.
@@ -578,6 +636,7 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 44) {
             if !nextUp.isEmpty { nextUpRow }
             if !resume.continueWatching.isEmpty { continueRow }
+            if !resume.recentlyWatched.isEmpty { recentRow }
             ForEach(rows) { row in
                 VStack(alignment: .leading, spacing: 18) {
                     Button { path.append(BrowseRoute(rowId: row.id, title: row.title)) } label: { RowHeader(title: row.title) }
@@ -605,7 +664,7 @@ struct HomeView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .id(shuffleID)
         .opacity(shuffleOut ? 0 : 1)
-        .offset(x: shuffleOut ? -110 : 0)
+        .offset(x: shuffleOut && !reduceMotion ? -110 : 0)
     }
 
     private var emptyState: some View {
@@ -699,6 +758,7 @@ struct HomeView: View {
                                                               description: nil, releaseInfo: nil, genres: nil)))
         }
         #endif
+        refreshShelf()   // every path that applies a feed ends here, so the shelf never shows the old pool
         if selectedId == nil { selectedId = entries.first?.id }
         #if DEBUG
         // TROVE_DEBUG_SLIDE=n shows banner slide n and stops the rotation (for checking each slide).
@@ -777,7 +837,7 @@ private struct ContinueCard: View {
                     }
                     .frame(width: 360, alignment: .leading)
                 }
-                .animation(.easeOut(duration: 0.15), value: f)
+                .animation(Theme.Motion.focus, value: f)
                 .onChange(of: f) { _, now in if now { onFocus?() } }
             }
         }
@@ -822,23 +882,37 @@ private struct HeroLayer: View {
     @State private var fade: Double
     @State private var zoom: CGFloat
     @State private var shift: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(item: HeroLayerItem, target: CGPoint) {
         self.item = item; self.target = target
         _fade = State(initialValue: item.entering ? 0 : 1)
-        _zoom = State(initialValue: item.entering ? 1.09 : 1)
-        _shift = State(initialValue: item.entering ? 46 : 0)
+        _zoom = State(initialValue: 1)
+        _shift = State(initialValue: 0)
     }
 
     var body: some View {
         FittedArt(image: item.image, trailing: true, subject: item.subject, target: target)
             .scaleEffect(zoom).offset(x: shift).opacity(fade)
             .task {
-                if item.entering {
-                    withAnimation(.easeOut(duration: 1.3)) { fade = 1; zoom = 1.0; shift = 0 }
-                    try? await Task.sleep(for: .milliseconds(1300))
+                // Reduce Motion: still cross-fade (a hard cut between two full-screen pictures is worse),
+                // but no slow push-in.
+                guard !reduceMotion else {
+                    withAnimation(.easeOut(duration: 0.5)) { fade = 1 }
+                    return
                 }
-                withAnimation(.linear(duration: 12)) { zoom = 1.06 }   // a very slow push-in until the next slide
+                // The scale only ever grows, and it starts the moment the layer appears.
+                //
+                // It used to enter at 1.09 and ease DOWN to 1.00 over 1.3 s, then switch to a linear
+                // push back UP to 1.06. So the picture zoomed out, stopped dead, and zoomed in again:
+                // the reversal, and the velocity jump from a decelerating ease to a constant linear,
+                // were the jerk. The old layer underneath was meanwhile still pushing in, so the two
+                // pictures were moving opposite ways through the crossfade. The entrance also slid the
+                // new picture 46pt leftwards while the push-in carried it right, which read as a jolt
+                // from the left. Now both layers do the same monotonic push, and the change between
+                // them is opacity alone.
+                withAnimation(.linear(duration: 13)) { zoom = 1.06 }
+                if item.entering { withAnimation(.easeOut(duration: 1.1)) { fade = 1 } }
             }
     }
 }
@@ -900,7 +974,7 @@ private struct RowHeader: View {
             }
             .padding(.horizontal, compact ? 18 : 10).padding(.vertical, compact ? 6 : 4)
             .background { if compact { Capsule().fill(f ? accent : Color.white.opacity(0.10)) } }
-            .animation(.easeOut(duration: 0.2), value: f)
+            .animation(Theme.Motion.focus, value: f)
         }
     }
 }

@@ -41,7 +41,14 @@ struct PlaybackSurface: View {
     @State private var endedFired = false
     @State private var pollTick = 0
     @State private var appearedAt = Date()
-    private enum Focus: Hashable { case catcher, play }
+    /// Skippable stretches (opening titles, recap) read from the file's own chapters, and the one on screen now.
+    @State private var markers: [SkipMarker] = []
+    @State private var skip: SkipMarker?
+    @State private var skipped: Set<Int> = []
+    /// The chapter list the markers were built from, so a new file replaces them.
+    @State private var chapterStamp = ""
+
+    private enum Focus: Hashable { case catcher, play, skip }
     /// Where remote focus is: on the play button while the controls show, on an invisible catcher while they don't.
     @FocusState private var focus: Focus?
 
@@ -55,8 +62,12 @@ struct PlaybackSurface: View {
             SubtitleOverlay(engine: engine, lifted: controlsVisible && !isBuffering && !suppressOverlay)
                 .ignoresSafeArea()
 
+
             if isBuffering {
                 loadingOverlay.transition(.opacity)
+            }
+            if let skip, !isBuffering {
+                skipButton(skip)
             }
             if overlayShown {
                 overlay.transition(.opacity)
@@ -102,13 +113,15 @@ struct PlaybackSurface: View {
             revealControls()
         }
         .onExitCommand {
-            // First Menu press surfaces the controls (if hidden); a second
-            // backs all the way out. `.onExitCommand` fully owns Menu, so if
-            // this doesn't call dismiss() there is no way to leave the player.
-            if controlsVisible {
-                dismiss()
+            // Menu tucks the controls away first; a second press leaves the player.
+            // Keyed on `overlayShown`, not `controlsVisible`: during buffering the controls are
+            // marked visible but nothing is drawn, so Back there would otherwise appear to do nothing.
+            // `.onExitCommand` fully owns Menu, so the else branch must dismiss or there is no way out.
+            if overlayShown {
+                hideTask?.cancel()
+                withAnimation { controlsVisible = false }
             } else {
-                revealControls()
+                dismiss()
             }
         }
         .fullScreenCover(isPresented: $showTrackPicker) {
@@ -189,7 +202,58 @@ struct PlaybackSurface: View {
 
     /// Defer one tick so the target view exists before it is asked to take focus.
     private func moveFocus(_ controlsShown: Bool) {
-        Task { @MainActor in focus = controlsShown ? .play : (suppressOverlay ? nil : .catcher) }
+        Task { @MainActor in
+            if controlsShown { focus = .play }
+            else if skip != nil { focus = .skip }
+            else { focus = suppressOverlay ? nil : .catcher }
+        }
+    }
+
+    /// "Skip intro" / "Skip recap", bottom right over the picture. It takes focus while the transport
+    /// controls are hidden, so one press of Select skips; any other press goes back to the controls.
+    private func skipButton(_ marker: SkipMarker) -> some View {
+        VStack {
+            Spacer()
+            HStack {
+                Spacer()
+                Button {
+                    skipped.insert(marker.id)
+                    withAnimation(.easeOut(duration: 0.2)) { skip = nil }
+                    Task { await engine.seek(to: marker.end, exact: true) }
+                } label: {
+                    Label(marker.label, systemImage: "forward.end.alt.fill")
+                        .font(Theme.Font.ui(25, .semibold)).lineLimit(1).fixedSize()
+                }
+                .buttonStyle(PlayerButtonStyle()).focusEffectDisabled()
+                .focused($focus, equals: .skip)
+            }
+        }
+        .padding(.trailing, Theme.Spacing.edgePadding)
+        .padding(.bottom, overlayShown ? 230 : 96)
+        .animation(.easeOut(duration: 0.25), value: overlayShown)
+        .focusSection()
+        .transition(.opacity.combined(with: .offset(y: 16)))
+    }
+
+    /// Works out whether a skippable stretch is on screen right now. Driven from the existing poll,
+    /// so it costs nothing extra and needs no observation of the engine.
+    private func refreshSkip() {
+        // Keyed on the chapters themselves. Keying it on the title missed a source switch (same
+        // title, new file) and fired too early on the next episode, when the engine was still
+        // publishing the previous file's chapters: the old episode's markers carried over.
+        if engine.duration > 0 {
+            let stamp = engine.mediaChapters.map { "\($0.id)@\(Int($0.startSeconds))" }.joined(separator: ",")
+            if stamp != chapterStamp {
+                chapterStamp = stamp
+                markers = SkipMarker.markers(from: engine.mediaChapters, duration: engine.duration)
+                skipped = []; skip = nil
+                if !markers.isEmpty { Log.player.info("skip markers: \(markers.map(\.label).joined(separator: ","), privacy: .public)") }
+            }
+        }
+        let active = markers.first { !skipped.contains($0.id) && $0.covers(currentTime) }
+        guard active?.id != skip?.id else { return }
+        withAnimation(.easeOut(duration: 0.25)) { skip = active }
+        moveFocus(overlayShown)
     }
 
     private func revealControls() {
@@ -231,6 +295,7 @@ struct PlaybackSurface: View {
                     hasStarted = true
                 }
                 onProgress(currentTime, duration)
+                refreshSkip()
                 #if DEBUG
                 pollTick += 1
                 if pollTick % 30 == 0 {   // every ~15 s
@@ -253,7 +318,12 @@ struct PlaybackSurface: View {
                 } else {
                     wasInErrorState = false
                 }
-                try? await Task.sleep(for: .milliseconds(500))
+                // 2 Hz while something on screen reads the clock, 1 Hz otherwise. Every tick writes
+                // four @State values and re-runs this view, and most of a film is watched with the
+                // controls hidden, where nothing finer than a second is read from them. The Up next
+                // card counts: it hides the transport (suppressOverlay) but shows the seconds left.
+                let readingTheClock = overlayShown || suppressOverlay || skip != nil
+                try? await Task.sleep(for: .milliseconds(readingTheClock ? 500 : 1000))
             }
         }
     }

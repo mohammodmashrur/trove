@@ -40,6 +40,18 @@ enum Theme {
 
     static let easing = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.62)
 
+    /// One set of timings for the whole app. Focus feedback was spread over five different
+    /// durations and four springs, so moving the remote felt slightly different on every screen;
+    /// the slowest (0.62 s, on the library cards) visibly lagged behind the press.
+    enum Motion {
+        /// Rings, fills and colour under focus: quick enough that nothing trails the remote.
+        static let focus = Animation.easeOut(duration: 0.18)
+        /// Focus with a scale pop (buttons, tiles, cards).
+        static let focusPop = Animation.spring(response: 0.32, dampingFraction: 0.64)
+        /// Something on screen changing: a filter applied, a panel swapping its contents.
+        static let content = Animation.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.42)
+    }
+
     enum Radius {
         static let card: CGFloat = 14
         static let icon: CGFloat = 18

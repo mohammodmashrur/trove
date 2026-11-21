@@ -48,7 +48,7 @@ struct ProfileView: View {
                                     AvatarArtView(index: i, size: 92)
                                         .overlay(Circle().inset(by: -3).stroke(Theme.bone, lineWidth: profile.avatarIndex == i ? 4 : 0))
                                         .overlay(Circle().inset(by: -9).stroke(Theme.ember, lineWidth: f ? 4 : 0))
-                                        .scaleEffect(f ? 1.08 : 1).animation(.easeOut(duration: 0.15), value: f)
+                                        .scaleEffect(f ? 1.08 : 1).animation(Theme.Motion.focus, value: f)
                                 }
                             }.buttonStyle(BareStyle()).focusEffectDisabled().accessibilityLabel(AvatarArt.names[i])
                         }

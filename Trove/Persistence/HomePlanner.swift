@@ -91,28 +91,37 @@ enum HomePlanner {
 
         var rows: [BrowseRow] = []
         var allEntries: [BandEntry] = []
-        var used: [String: Int] = [:]           // how often a title already appears higher up
+        var used: [String: Int] = [:]           // how often a title already appears higher up (by dedup key)
         var byId: [String: BandEntry] = [:]
         let mix = 0.15 + 0.7 * signals.confidence   // how hard taste re-ranks popular lists
+        // One salt for the whole build, from the day: a row keeps its order all day instead of
+        // reshuffling on every rebuild, and still looks different tomorrow.
+        let salt = Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0
 
         func entries(for plan: Plan, excludingWatched: Bool) -> [BandEntry] {
-            var seen = Set<String>()
+            var seen = TitleDedup()
             var lists: [[BandEntry]] = []
             for r in plan.requests {
-                let items = (results[r.key] ?? []).filter { $0.poster != nil || $0.background != nil }
+                // A catalogue entry with no art, or with nothing but a name, is filler: it makes a row
+                // look broken on a TV, where every tile is large.
+                let items = (results[r.key] ?? []).filter(\.isPresentable)
                 lists.append(items.map { BandEntry(addon: r.addon, item: $0, source: r.catalogId) })
             }
-            // Interleave sources so a row mixes films and series (or several add-ons) rather than stacking them.
+            // Interleave the sources, so a row that draws on several of them reads evenly instead of
+            // stacking one catalogue then the next. Deduped on title, not id: the same film comes back
+            // as `tt0133093` from one catalogue and `tmdb:603` from another.
             var merged: [BandEntry] = []
             for i in 0..<(lists.map(\.count).max() ?? 0) {
-                for l in lists where i < l.count && seen.insert(l[i].item.id).inserted { merged.append(l[i]) }
+                for l in lists where i < l.count && seen.insert(l[i].item) { merged.append(l[i]) }
             }
             if excludingWatched { merged = merged.filter { !signals.watched.contains($0.item.id) } }
-            // Re-rank: the source's own order (popularity) blended with taste.
+            // Re-rank: the source's own order (which is its popularity) blended with taste, nudged by a
+            // stable per-title value rather than a random one, so the row is the same all day.
             let n = Double(max(merged.count, 1))
             let scored = merged.enumerated().map { i, e -> (BandEntry, Double) in
                 let base = 1 - Double(i) / n
-                return (e, base * (1 - mix) + signals.affinity(e.item.genres) * mix + Double.random(in: 0...0.04))
+                return (e, base * (1 - mix) + signals.affinity(e.item.genres) * mix
+                           + e.item.substance * 0.08 + stableNudge(e.item.id, salt: salt) * 0.03)
             }
             return scored.sorted { $0.1 > $1.1 }.map(\.0)
         }
@@ -124,15 +133,28 @@ enum HomePlanner {
             default:
                 var list = entries(for: plan, excludingWatched: true)
                 // Don't repeat what's already shown higher up, unless that would leave the row thin.
-                let fresh = list.filter { used[$0.item.id, default: 0] == 0 }
+                let fresh = list.filter { used[$0.item.titleKey, default: 0] == 0 }
                 if fresh.count >= 24 { list = fresh }
-                if plan.id.hasPrefix("new-") {   // new releases: newest first
-                    func year(_ e: BandEntry) -> Int { Int((e.item.releaseInfo ?? "").prefix(4)) ?? 0 }
-                    list = list.enumerated().sorted { year($0.element) != year($1.element) ? year($0.element) > year($1.element) : $0.offset < $1.offset }.map(\.element)
+                if plan.id == "top-rated" {
+                    // The catalogue's own order is not actually by rating (it came back 7.7, 7.0, none,
+                    // 7.5, 8.3...), so a row called "Critically acclaimed" was neither. Rank it by the
+                    // rating, and drop anything that has none: an unrated title cannot be acclaimed.
+                    list = list.compactMap { e -> (BandEntry, Double)? in
+                        guard let r = e.item.imdbRating, let v = Double(r) else { return nil }
+                        return (e, v)
+                    }
+                    .sorted { $0.1 > $1.1 }.map(\.0)
+                }
+                if plan.id.hasPrefix("new-") {   // new releases: newest first, and only titles that say when
+                    list = list.filter { $0.item.year != nil }
+                    list = list.enumerated().sorted {
+                        let a = Int($0.element.item.year ?? "") ?? 0, b = Int($1.element.item.year ?? "") ?? 0
+                        return a != b ? a > b : $0.offset < $1.offset
+                    }.map(\.element)
                 }
                 list = Array(list.prefix(40))
                 guard list.count >= 5 else { continue }
-                for e in list { used[e.item.id, default: 0] += 1; byId[e.item.id] = e }
+                for e in list { used[e.item.titleKey, default: 0] += 1; byId[e.item.titleKey] = e }
                 rows.append(BrowseRow(id: plan.id, title: plan.title, entries: list))
                 allEntries.append(contentsOf: list)
             }
@@ -143,10 +165,11 @@ enum HomePlanner {
         var personal: [BrowseRow] = []
         if signals.isPersonal {
             let candidates = discovery.filter { !signals.saved.contains($0.item.id) }
-            let ranked = candidates.sorted {
-                signals.affinity($0.item.genres) + (shown.contains($0.item.id) ? -0.3 : 0) + Double.random(in: 0...0.05)
-                    > signals.affinity($1.item.genres) + (shown.contains($1.item.id) ? -0.3 : 0) + Double.random(in: 0...0.05)
+            func rank(_ e: BandEntry) -> Double {
+                signals.affinity(e.item.genres) + (shown.contains(e.item.id) ? -0.3 : 0)
+                    + e.item.substance * 0.1 + stableNudge(e.item.id, salt: salt) * 0.05
             }
+            let ranked = candidates.sorted { rank($0) > rank($1) }
             if ranked.count >= 6 { personal.append(BrowseRow(id: "for-you", title: "Picked for you", entries: Array(ranked.prefix(20)))) }
             // More signal, more anchors: "Because you watched ..." rows.
             let anchorCount = signals.strength >= 25 ? 3 : signals.strength >= 10 ? 2 : 1
@@ -160,9 +183,11 @@ enum HomePlanner {
                 if like.count >= 6 { personal.append(BrowseRow(id: "because-\(a.id)", title: "Because you watched \(a.name)", entries: Array(like.prefix(20)))) }
             }
         }
-        // Personal rows sit after Trending, the way services lead with what's hot, then what's for you.
+        // Personal rows sit after the fixed opening (what's hot, then what just landed), the way services
+        // lead with those and only then get personal.
         var finalRows = rows
-        let at = finalRows.firstIndex { $0.id == "trending" }.map { $0 + 1 } ?? 0
+        let opening = ["trending", "new-movies", "new-series"]
+        let at = opening.compactMap { id in finalRows.firstIndex { $0.id == id } }.max().map { $0 + 1 } ?? 0
         finalRows.insert(contentsOf: personal, at: min(at, finalRows.count))
 
         // The banner: the hottest, best-looking and (when we know the viewer) most relevant titles, fresh ones first.
@@ -170,16 +195,16 @@ enum HomePlanner {
         for id in ["trending", "for-you", "top-rated", "popular-movies", "popular-series", "new-movies", "new-series"] {
             if let row = finalRows.first(where: { $0.id == id }) { heroPool.append(contentsOf: row.entries.prefix(8)) }
         }
-        var seenHero = Set<String>()
-        let hero = heroPool.filter { ($0.item.background != nil || $0.item.id.hasPrefix("tt")) && seenHero.insert($0.item.id).inserted }
+        var seenHero = TitleDedup()
+        let hero = heroPool.filter { ($0.item.background != nil || $0.item.id.hasPrefix("tt")) && seenHero.insert($0.item) }
         let unseen = hero.filter { !shown.contains($0.item.id) }.shuffled()
         let seenAlready = hero.filter { shown.contains($0.item.id) }.shuffled()
         var band = Array((unseen + seenAlready).prefix(12))
-        if band.count < 6 { band = Array((hero + allEntries.filter { seenHero.insert($0.item.id).inserted }).prefix(12)) }
+        if band.count < 6 { band = Array((hero + allEntries.filter { seenHero.insert($0.item) }).prefix(12)) }
 
         // The shelf tabs (Movies, Series, Anime) draw from the whole pool.
-        var poolSeen = Set<String>()
-        let poolAll = (band + allEntries).filter { poolSeen.insert($0.item.id).inserted }
+        var poolSeen = TitleDedup()
+        let poolAll = (band + allEntries).filter { poolSeen.insert($0.item) }
         return HomeFeedCache.Restored(entries: band, pool: poolAll, rows: finalRows)
     }
 
@@ -204,7 +229,6 @@ enum HomePlanner {
         func genreOption(_ a: Addon, _ type: String, _ id: String, _ g: String) -> String? {
             cat(a, type, id)?.extra?.first { $0.name == "genre" }?.options?.first { $0.caseInsensitiveCompare(g) == .orderedSame }
         }
-        func page() -> [String: String] { Bool.random() ? [:] : ["skip": String(Int.random(in: 1...2) * 100)] }
         let year = String(Calendar.current.component(.year, from: Date()))
 
         var plans: [Plan] = []
@@ -213,14 +237,22 @@ enum HomePlanner {
             if !r.isEmpty { plans.append(Plan(id: id, title: title, kind: kind, requests: r)) }
         }
 
-        add("trending", "Trending now", .trending, [req("movie", "tmdb.trending"), req("series", "tmdb.trending"), req("anime", "kitsu-anime-trending"),
-                                                     req("movie", "top"), req("series", "top"), req("movie", "tmdb.top"), req("series", "tmdb.top")])
-        add("popular-movies", "Popular movies", .popularMovies, [req("movie", "top", extra: page()), req("movie", "tmdb.top", extra: page()), req("movie", "tmdb.top", extra: ["skip": "20"])])
-        add("popular-series", "Popular series", .popularSeries, [req("series", "top", extra: page()), req("series", "tmdb.top", extra: page()), req("series", "tmdb.top", extra: ["skip": "20"])])
+        // Trending means trending: only the catalogues that actually rank by what people are watching now.
+        // Merging the generic "top" lists in here (as this used to) made the row indistinguishable from
+        // Popular, and filled it with the same titles the rows below already carry.
+        let trending = [req("movie", "tmdb.trending"), req("series", "tmdb.trending")].compactMap { $0 }
+        add("trending", "Trending now", .trending,
+            trending.isEmpty ? [req("movie", "top"), req("series", "top")] : trending.map { Optional($0) })
+        // What just landed comes straight after what's hot: these are the two rows people open the app for.
         let lastYear = String((Int(year) ?? 2025) - 1)
         add("new-movies", "New movies", .newReleases, [req("movie", "tmdb.latest"), req("movie", "year", extra: ["genre": year]), req("movie", "year", extra: ["genre": lastYear])])
         add("new-series", "New series", .newReleases, [req("series", "tmdb.latest"), req("series", "year", extra: ["genre": year]), req("series", "year", extra: ["genre": lastYear])])
-        add("top-rated", "Critically acclaimed", .topRated, [req("movie", "imdbRating", extra: page()), req("series", "imdbRating", extra: page())])
+
+        // Page one of each, always. A random page meant "Popular" was rarely the popular page, and the
+        // row came back in a different order on every rebuild.
+        add("popular-movies", "Popular movies", .popularMovies, [req("movie", "top"), req("movie", "tmdb.top")])
+        add("popular-series", "Popular series", .popularSeries, [req("series", "top"), req("series", "tmdb.top")])
+        add("top-rated", "Critically acclaimed", .topRated, [req("movie", "imdbRating"), req("series", "imdbRating")])
 
         // Genre rows: what the viewer likes first (more of them as the signal grows), then a daily rotation of the rest.
         let rotation = Calendar.current.ordinality(of: .day, in: .year, for: Date()) ?? 0

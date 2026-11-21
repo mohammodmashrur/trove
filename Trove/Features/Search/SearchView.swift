@@ -91,6 +91,9 @@ struct SearchView: View {
         defer { isSearching = false }
         var merged: [MetaItem] = []
         var owners: [String: Addon] = [:]
+        // Every add-on answers the same query, so without this the same film is listed once per
+        // catalogue that carries it.
+        var seen = TitleDedup()
         await withTaskGroup(of: (Addon, [MetaItem]).self) { group in
             for source in searchableCatalogs {
                 group.addTask {
@@ -101,6 +104,7 @@ struct SearchView: View {
             // Show each add-on's results the moment they arrive: the slowest source no longer holds the list back.
             for await (addon, items) in group {
                 for item in items where owners[item.id] == nil {
+                    guard seen.insert(item) else { continue }
                     owners[item.id] = addon
                     merged.append(item)
                 }

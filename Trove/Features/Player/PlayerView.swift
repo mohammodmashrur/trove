@@ -22,7 +22,14 @@ struct PlayerView: View {
     @State private var candidates: [StreamItem] = []
     @State private var subtitles: [Subtitle] = []
     @State private var countdown: Int?
+    /// What the countdown bar fills over: the credits run when the card rides out the end of the episode,
+    /// or the short grace beat when the file ended before the card had been shown.
+    @State private var countdownTotal = 0
     @State private var countdownTask: Task<Void, Never>?
+    @State private var endWatchdog: Task<Void, Never>?
+    /// The next episode's sources, fetched while the card is on screen so the swap at the end is instant.
+    @State private var prefetched: (id: String, streams: [StreamItem], subtitles: [Subtitle])?
+    @State private var prefetchTask: Task<Void, Never>?
     @State private var upNextDismissed = false
     @State private var advancing = false
     @State private var lastSaved: Double = -100
@@ -63,7 +70,7 @@ struct PlayerView: View {
             switch current.kind {
             case .direct(let url):
                 if let engine {
-                    PlaybackSurface(engine: engine, title: title ?? route.title, onPlaybackFailed: tryNextCandidate, onFinalProgress: recordWatchProgress, onShowSources: { showSources = true }, onProgress: handleProgress, onEnded: { startCountdown(immediate: true) }, suppressOverlay: countdown != nil,
+                    PlaybackSurface(engine: engine, title: title ?? route.title, onPlaybackFailed: tryNextCandidate, onFinalProgress: recordWatchProgress, onShowSources: { showSources = true }, onProgress: handleProgress, onEnded: episodeEnded, suppressOverlay: countdown != nil,
                                     onNext: (nextEpisode != nil && !advancing) ? { Task { await advance() } } : nil)
                         .task(id: url) { await load(engine: engine, url: url) }
                 } else {
@@ -88,12 +95,14 @@ struct PlayerView: View {
                     HStack {
                         Spacer()
                         UpNextCard(label: next.label, title: next.title, thumbnail: next.thumbnail,
-                                   secondsLeft: countdown, total: Self.countdownSeconds,
+                                   secondsLeft: countdown, total: max(countdownTotal, 1),
                                    onPlay: { Task { await advance() } }, onCancel: cancelUpNext)
                     }
                 }
                 .padding(.trailing, 110).padding(.bottom, 90)
                 .focusSection()
+                // The card owns Menu while it is up: Back dismisses it rather than leaving the player.
+                .onExitCommand(perform: cancelUpNext)
                 .transition(.opacity.combined(with: .offset(y: 28)))
             }
 
@@ -116,7 +125,7 @@ struct PlayerView: View {
             subtitles = route.subtitles
             remainingCandidates = route.candidates.filter { $0.id != route.stream.id }
         }
-        .onDisappear { countdownTask?.cancel() }
+        .onDisappear { countdownTask?.cancel(); endWatchdog?.cancel(); prefetchTask?.cancel() }
         .fullScreenCover(isPresented: $showSources) {
             SourceSwitcherView(candidates: candidates, currentId: current.id, metaId: route.metaId, onPick: { picked in
                 showSources = false
@@ -144,10 +153,23 @@ struct PlayerView: View {
             if let proxyHeaders = current.behaviorHints?.proxyHeaders?.request {
                 options.httpHeaders = proxyHeaders
             }
+            // Matroska keeps the fonts for its ASS subtitles as attachments, tens of megabytes on anime
+            // releases, and the demuxer reads all of them before the first packet. Trove draws subtitles
+            // itself as plain text and never uses those fonts, so skipping them is pure startup time back.
+            options.skipsContainerAttachments = true
+            // Trove's scrub bar shows no thumbnails, so the engine need not build the still ladder for them.
+            options.generatesBackgroundScrubPreviews = false
+            // Start on a segment's first fragments rather than waiting for the whole segment: it takes a
+            // download out of both startup and any seek past the buffer. On a fast source it changes nothing.
+            options.progressiveSegmentDelivery = true
             // Resume / source-switch position goes straight into the load (no seek-after-start race).
             let startAt = pendingSeek ?? (resumedEpisodes.contains(currentEpisodeId) ? nil : resume.position(for: currentEpisodeId))
             _ = try await engine.load(url: url, startPosition: startAt, options: options)
             engine.play()
+            // The new file's clock is live from here, so progress ticks are trustworthy again.
+            // (Resuming an episode past the 60 s mark used to leave this set for the whole episode,
+            // which silently stopped resume saves and the Up next card.)
+            awaitingNewClock = false
             errorMessage = nil
             if let pos = startAt {
                 resumedEpisodes.insert(currentEpisodeId)
@@ -215,19 +237,56 @@ struct PlayerView: View {
     private func handleProgress(time: Double, duration: Double) {
         lastProgress = (time, duration)
         if !awaitingNewClock && duration > 0 && abs(time - lastSaved) >= 10 { saveResume(time: time, duration: duration) }
+        // The engine can still report the previous file for a tick after a swap; `load` clears this once the
+        // new file is open. The time test is only a safety net for a swap that never reaches `load`.
         if awaitingNewClock {
-            // The engine still reports the previous file until the new one starts near 0.
             if time < 60 { awaitingNewClock = false } else { return }
         }
-        guard nextEpisode != nil, !upNextDismissed, countdown == nil, !advancing, duration > 0 else { return }
+        guard nextEpisode != nil, !upNextDismissed, !advancing, duration > 0 else { return }
         // Only in the final stretch of a real episode: never near the start, never for short clips.
-        if duration >= 300 && time >= duration * 0.6 && duration - time <= lead { startCountdown(immediate: false) }
+        guard duration >= 300, time >= duration * 0.6 else { return }
+        let remaining = duration - time
+        guard remaining <= lead else { return }
+
+        // The card rides out the credits and the number on it IS the real time left, so it can never
+        // cut the episode short and it freezes by itself while paused. The swap happens at the end
+        // (`episodeEnded`); "Play now" is there for anyone who wants to skip the credits.
+        if countdown == nil {
+            countdownTotal = max(1, Int(remaining.rounded()))
+            withAnimation(Theme.easing) { countdown = countdownTotal }
+            prefetchNext()
+        } else {
+            countdown = max(0, Int(remaining.rounded()))
+        }
+        // Some files never report `.ended` (a truncated tail, a duration that overshoots): if the clock
+        // runs out and nothing arrives, go anyway rather than sitting on a frozen last frame.
+        if remaining <= 1, endWatchdog == nil {
+            endWatchdog = Task { @MainActor in
+                try? await Task.sleep(for: .seconds(6))
+                guard !Task.isCancelled, countdown != nil, !advancing, !upNextDismissed else { return }
+                // A separate task: advance() cancels this one, and that cancellation must not reach
+                // the source lookup it starts (it would come back empty: "no sources").
+                Task { @MainActor in await advance() }
+            }
+        }
     }
 
-    private func startCountdown(immediate: Bool) {
-        guard nextEpisode != nil, !upNextDismissed, !advancing, countdownTask == nil else { return }
-        // Ended with no card shown yet: still give a short beat so it never feels abrupt.
-        withAnimation(Theme.easing) { countdown = Self.countdownSeconds }
+    /// Playback reached the end of the file.
+    private func episodeEnded() {
+        guard nextEpisode != nil, !upNextDismissed, !advancing else { return }
+        if countdown != nil {
+            Task { @MainActor in await advance() }     // the card has been up through the credits: go now
+        } else {
+            startGraceCountdown()                      // never shown (a seek to the end, a short file): a brief beat first
+        }
+    }
+
+    /// No card was shown before the file ended: show one for a few seconds so the change is never abrupt.
+    private func startGraceCountdown() {
+        guard countdownTask == nil else { return }
+        countdownTotal = Self.countdownSeconds
+        prefetchNext()
+        withAnimation(Theme.easing) { countdown = countdownTotal }
         countdownTask = Task { @MainActor in
             while let left = countdown, left > 0 {
                 try? await Task.sleep(for: .seconds(1))
@@ -241,8 +300,43 @@ struct PlayerView: View {
         }
     }
 
+    /// Which source to use for the following episode: the same release group as the one playing (add-ons tag
+    /// these as `bingeGroup`), else the same resolution, else anything playable, best quality within that.
+    private func pickNext(from results: [StreamItem]) -> StreamItem? {
+        var playable = results.filter { if case .direct = $0.kind { true } else { false } }
+        // AV1 has no hardware decode on Apple TV (the engine falls back to software): avoid it when anything else exists.
+        let nonAV1 = playable.filter { !$0.displayName.uppercased().contains("AV1") }
+        if !nonAV1.isEmpty { playable = nonAV1 }
+        let group = current.behaviorHints?.bingeGroup
+        let sameGroup = group.map { g in playable.filter { $0.behaviorHints?.bingeGroup == g } } ?? []
+        let sameRes = playable.filter { $0.quality.resolution == current.quality.resolution }
+        Log.player.info("next pick: group=\(group ?? "-", privacy: .public) sameGroup=\(sameGroup.count, privacy: .public) sameRes=\(sameRes.count, privacy: .public) playable=\(playable.count, privacy: .public)")
+        let pool = !sameGroup.isEmpty ? sameGroup : (sameRes.isEmpty ? playable : sameRes)
+        return pool.max(by: { $0.quality.score < $1.quality.score })
+    }
+
+    /// Looks up the next episode's sources while the card is on screen, so the swap costs nothing at the end.
+    private func prefetchNext() {
+        guard let next = nextEpisode, let store, prefetched?.id != next.id, prefetchTask == nil else { return }
+        prefetchTask = Task { @MainActor in
+            async let streams = StreamFetcher.fetch(store: store, type: route.type, videoId: next.id)
+            async let subs = SubtitleFetcher.fetch(store: store, type: route.type, videoId: next.id)
+            let (s, sub) = await (streams, subs)
+            guard !Task.isCancelled else { return }
+            prefetched = (next.id, s, sub)
+            Log.player.info("prefetched \(s.count, privacy: .public) sources for \(next.id, privacy: .public)")
+            // Pull the opening bytes of the file we are going to play into memory, so the swap at the end
+            // of the credits opens where those bytes end instead of waiting on a first byte.
+            guard let pick = pickNext(from: s), case .direct(let url) = pick.kind else { return }
+            let headers = pick.behaviorHints?.proxyHeaders?.request ?? [:]
+            await AetherEngine.prewarm(url: url, httpHeaders: headers)
+        }
+    }
+
     private func cancelUpNext() {
         countdownTask?.cancel(); countdownTask = nil
+        endWatchdog?.cancel(); endWatchdog = nil
+        prefetchTask?.cancel(); prefetchTask = nil
         upNextDismissed = true
         withAnimation(Theme.easing) { countdown = nil }
     }
@@ -252,34 +346,29 @@ struct PlayerView: View {
         guard let next = nextEpisode, let store, !advancing else { return }
         advancing = true
         countdownTask?.cancel(); countdownTask = nil
+        endWatchdog?.cancel(); endWatchdog = nil
         withAnimation(Theme.easing) { countdown = nil }
         recordWatchProgress(currentTime: lastProgress.time, duration: lastProgress.duration)
 
-        let results = await StreamFetcher.fetch(store: store, type: route.type, videoId: next.id)
-        var playable = results.filter { if case .direct = $0.kind { true } else { false } }
-        // AV1 has no hardware decode on Apple TV (the engine falls back to software): avoid it when anything else exists.
-        let nonAV1 = playable.filter { !$0.displayName.uppercased().contains("AV1") }
-        if !nonAV1.isEmpty { playable = nonAV1 }
-        // Prefer the same release group as what you're watching (addons tag these as bingeGroup),
-        // then the same resolution, then anything playable.
-        let group = current.behaviorHints?.bingeGroup
-        let sameGroup = group.map { g in playable.filter { $0.behaviorHints?.bingeGroup == g } } ?? []
-        let sameRes = playable.filter { $0.quality.resolution == current.quality.resolution }
-        Log.player.info("next pick: group=\(group ?? "-", privacy: .public) sameGroup=\(sameGroup.count, privacy: .public) sameRes=\(sameRes.count, privacy: .public) playable=\(playable.count, privacy: .public)")
-        let pool = !sameGroup.isEmpty ? sameGroup : (sameRes.isEmpty ? playable : sameRes)
-        guard let pick = pool.max(by: { $0.quality.score < $1.quality.score }) else {
+        // Usually already in hand: the card fetched these while the credits ran.
+        let ready = prefetched?.id == next.id ? prefetched : nil
+        let results: [StreamItem]
+        if let ready { results = ready.streams } else { results = await StreamFetcher.fetch(store: store, type: route.type, videoId: next.id) }
+        guard let pick = pickNext(from: results) else {
             advancing = false
             upNextDismissed = true   // don't re-arm and loop on an episode with no sources
             errorMessage = "No sources found for \(next.label)."
             return
         }
+        prefetchTask?.cancel(); prefetchTask = nil
         episodeId = next.id
         title = next.playerTitle ?? next.title
         candidates = results
         remainingCandidates = results.filter { $0.id != pick.id }
         upNextDismissed = false
         errorMessage = nil
-        subtitles = await SubtitleFetcher.fetch(store: store, type: route.type, videoId: next.id)
+        if let ready { subtitles = ready.subtitles } else { subtitles = await SubtitleFetcher.fetch(store: store, type: route.type, videoId: next.id) }
+        prefetched = nil
         awaitingNewClock = true
         canSave = false
         activeStream = pick           // .task(id: url) reloads the engine with the new file

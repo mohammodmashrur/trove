@@ -17,10 +17,12 @@ Your watchlist and progress, a fast cinematic home screen, and a playback engine
 ## Features
 
 - **Home built for the couch.** Tonight, Movies, Series and Anime tabs, a hero carousel with artwork-aware colour, Continue watching, and a New episodes row.
-- **Search, library and title pages** with seasons, episodes and per-title progress.
+- **Search, library and title pages** with seasons, episodes and per-title progress. The library sorts by recently added, A-Z or newest first.
 - **Stremio account sign-in by QR code**, no typing on the remote. Trove only **reads** your library, progress and add-on list. It never writes to your account.
 - **Add-on support.** Cinemeta is built in for catalogue data. Anything else is added by you.
 - **Native player** powered by [AetherEngine](https://github.com/superuser404notfound/AetherEngine): HDR and Dolby Vision, plus TrueHD/Atmos and DTS:X audio where your hardware supports them, subtitles, and an audio and subtitle track picker.
+- **Skip intro and skip recap**, read from the chapters a file already carries. No network call, and nothing about what you watch leaves the device. Files without named chapters show no button.
+- **Binge-ready.** The Up next card rides out the credits showing the real time left, hands over when the episode actually ends, and has the following episode's sources ready before it does.
 - **Private by design.** No accounts of its own, no analytics, no ads, no tracking. Your sign-in key lives in the Apple Keychain.
 
 <div align="center">

@@ -14,7 +14,7 @@ struct CachedFeed: Codable {
 
 enum HomeFeedCache {
     private static var url: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("home-feed.v1.json")
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("home-feed.v2.json")
     }
 
     @MainActor static func snapshot(entries: [BandEntry], pool: [BandEntry], rows: [BrowseRow]) -> CachedFeed {

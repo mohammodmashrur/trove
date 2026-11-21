@@ -24,6 +24,10 @@ targets:
         UILaunchScreen: {}
         UIAppFonts: [Bricolage.ttf, Inter.ttf]
         CFBundleDisplayName: Trove
+        # XcodeGen rewrites Info.plist on every generate, so these must live here or they are replaced
+        # by its defaults (1.0 / 1) and MARKETING_VERSION below is silently ignored.
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         # Encrypted connections everywhere, with two narrow exceptions: media playback (some video hosts serve plain HTTP)
         # and the home network (sources the viewer runs themselves).
         NSAppTransportSecurity:
@@ -34,8 +38,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.rs.trove
-        MARKETING_VERSION: "1.0"
-        CURRENT_PROJECT_VERSION: "1"
+        MARKETING_VERSION: "1.1.0"
+        CURRENT_PROJECT_VERSION: "2"
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "6.0"
         # SwiftUI evaluates view bodies on its async render thread while animations run; Swift 6's runtime

@@ -15,7 +15,8 @@ struct BrowseGridView: View {
 
     @Environment(LibrarySync.self) private var sync
     @State private var entries: [BandEntry] = []
-    @State private var seen = Set<String>()
+    /// Catalogues overlap heavily here, and page 2 of one often repeats page 1 of another.
+    @State private var seen = TitleDedup()
     @State private var requests: [HomePlanner.Request] = []
     @State private var loaded: [String: Int] = [:]   // request key -> how many titles it has returned so far
     @State private var exhausted = false
@@ -52,7 +53,7 @@ struct BrowseGridView: View {
         }
         .troveAtmosphere(0.4)
         .task {
-            for e in initial where seen.insert(e.item.id).inserted { entries.append(e) }
+            for e in initial where seen.insert(e.item) { entries.append(e) }
             let builtIn = await BuiltInCatalogs.addons(client: client)
             let installed = Set(store.addons.map(\.manifest.id))
             requests = HomePlanner.requests(forRowId: route.rowId, pool: store.addons + builtIn.filter { !installed.contains($0.manifest.id) })
@@ -87,7 +88,7 @@ struct BrowseGridView: View {
         for i in 0..<maxCount {
             for (r, items) in results where i < items.count {
                 let item = items[i]
-                guard item.poster != nil || item.background != nil || item.id.hasPrefix("tt"), seen.insert(item.id).inserted else { continue }
+                guard item.isPresentable, seen.insert(item) else { continue }
                 entries.append(BandEntry(addon: r.addon, item: item, source: r.catalogId)); added += 1
             }
         }

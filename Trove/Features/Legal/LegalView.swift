@@ -75,7 +75,7 @@ private struct LegalBlock: View {
         .background(RoundedRectangle(cornerRadius: 22).fill(focused ? Theme.glassLift : Color.clear))
         .overlay(RoundedRectangle(cornerRadius: 22).stroke(accent.opacity(focused ? 0.8 : 0), lineWidth: 3))
         .focusable().focused($focused)
-        .animation(.easeOut(duration: 0.15), value: focused)
+        .animation(Theme.Motion.focus, value: focused)
     }
 }
 

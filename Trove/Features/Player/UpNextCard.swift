@@ -67,7 +67,7 @@ private struct CardPill: ButtonStyle {
                 .background(Capsule().fill(primary ? Theme.bone : Color.white.opacity(f ? 0.26 : 0.14)))
                 .overlay(Capsule().inset(by: -3).stroke(Theme.ember, lineWidth: f ? 4 : 0))
                 .scaleEffect(f ? 1.04 : 1)
-                .animation(.easeOut(duration: 0.15), value: f)
+                .animation(Theme.Motion.focus, value: f)
         }
     }
 }

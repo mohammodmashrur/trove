@@ -31,6 +31,9 @@ struct ResumeEntry: Codable, Identifiable, Hashable {
 @Observable
 final class ResumeStore {
     private(set) var entries: [ResumeEntry] = []
+    /// Bumped on every change. Views key their caches on this: the entry count does not move when an
+    /// existing entry is re-saved, which is exactly what happens when a film reaches the end.
+    private(set) var revision = 0
     /// Fires with a title's id after a local save, so account sync can queue it.
     var onChange: ((String) -> Void)?
     private static let key = "Trove.resume.v1"
@@ -61,10 +64,23 @@ final class ResumeStore {
 
     /// Continue-watching list: one entry per title, newest first. A finished episode stays in the
     /// list as "Up next" when there is a following episode; a finished film drops out.
-    var continueWatching: [ResumeEntry] {
+    var continueWatching: [ResumeEntry] { split().inProgress }
+
+    /// "Recently watched": one entry per title, newest first, including ones played to the end.
+    /// Anything still in `continueWatching` is left out, so the two rows never show the same title twice.
+    var recentlyWatched: [ResumeEntry] { split().done }
+
+    /// Both rows in one pass. Home asks for them several times per body evaluation, and each used to
+    /// sort the whole history for itself (recentlyWatched sorted it twice: once inside continueWatching).
+    private func split() -> (inProgress: [ResumeEntry], done: [ResumeEntry]) {
         var seen = Set<String>()
-        return entries.sorted { $0.updatedAt > $1.updatedAt }
-            .filter { $0.time > 30 && (!$0.isFinished || $0.nextId != nil) && seen.insert($0.metaId).inserted }
+        let newestFirst = entries.sorted { $0.updatedAt > $1.updatedAt }
+            .filter { $0.time > 30 && seen.insert($0.metaId).inserted }
+        var inProgress: [ResumeEntry] = [], done: [ResumeEntry] = []
+        for e in newestFirst {
+            if !e.isFinished || e.nextId != nil { inProgress.append(e) } else { done.append(e) }
+        }
+        return (inProgress, done)
     }
 
     func save(_ entry: ResumeEntry) {
@@ -72,6 +88,7 @@ final class ResumeStore {
         entries.removeAll { $0.videoId == entry.videoId }
         entries.insert(entry, at: 0)
         if entries.count > 60 { entries.removeLast(entries.count - 60) }
+        revision &+= 1
         persist()
         onChange?(entry.metaId)
     }
@@ -85,6 +102,7 @@ final class ResumeStore {
         }
         entries.sort { $0.updatedAt > $1.updatedAt }
         if entries.count > 60 { entries.removeLast(entries.count - 60) }
+        revision &+= 1
         persist()
     }
 

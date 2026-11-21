@@ -21,7 +21,7 @@ struct EmberPill: ButtonStyle {
                 .overlay(Capsule().stroke(ink.bright ? Color.white.opacity(0.35) : Color.white.opacity(0.22), lineWidth: 1.5))
                 .shadow(color: Color.black.opacity(0.35), radius: 14, y: 6)
                 .shadow(color: accent.opacity(f ? 0.6 : 0), radius: f ? 30 : 0, y: f ? 8 : 0)
-                .scaleEffect(f ? 1.07 : 1).animation(.spring(response: 0.3, dampingFraction: 0.6), value: f)
+                .scaleEffect(f ? 1.07 : 1).animation(Theme.Motion.focusPop, value: f)
         }
     }
 }
@@ -36,7 +36,7 @@ struct GlassPill: ButtonStyle {
                 .background(.ultraThinMaterial, in: Capsule())
                 .background(Capsule().fill(f ? (ink.bright ? Color.white.opacity(0.85) : Theme.glassLift) : (ink.bright ? Color.white.opacity(0.55) : Color.black.opacity(0.28))))
                 .overlay(Capsule().stroke(ink.bright ? Color.black.opacity(0.10) : Color.white.opacity(0.14), lineWidth: 1).opacity(f ? 0 : 1))
-                .scaleEffect(f ? 1.06 : 1).animation(.easeOut(duration: 0.2), value: f)
+                .scaleEffect(f ? 1.06 : 1).animation(Theme.Motion.focus, value: f)
         }
     }
 }
@@ -53,7 +53,7 @@ struct IconButton: ButtonStyle {
                 .background(RoundedRectangle(cornerRadius: Theme.Radius.icon).fill(Color.black.opacity(f ? 0.62 : 0.46)))
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.icon).stroke(Color.white.opacity(0.16), lineWidth: 1).opacity(f ? 0 : 1))
                 .overlay(RoundedRectangle(cornerRadius: Theme.Radius.icon).inset(by: -3).stroke(accent, lineWidth: f ? 4 : 0))
-                .scaleEffect(f ? 1.08 : 1).animation(.spring(response: 0.3, dampingFraction: 0.65), value: f)
+                .scaleEffect(f ? 1.08 : 1).animation(Theme.Motion.focusPop, value: f)
         }
     }
 }
@@ -69,6 +69,8 @@ struct ChipStyle: ButtonStyle {
                 .padding(.horizontal, 26).frame(height: 54)
                 .background(Capsule().fill(selected ? Theme.bone : (f ? Theme.glassLift : Theme.glass)))
                 .overlay(Capsule().stroke(accent, lineWidth: f ? 3 : 0))
+                .scaleEffect(f ? 1.04 : 1)
+                .animation(Theme.Motion.focusPop, value: f)   // chips snapped with no transition at all
         }
     }
 }
@@ -88,7 +90,7 @@ struct PanelRow<Content: View>: View {
                     .background(RoundedRectangle(cornerRadius: Theme.Radius.card).fill(f ? Theme.glassLift : Theme.glass.opacity(0.6)))
                     .overlay(RoundedRectangle(cornerRadius: Theme.Radius.card).inset(by: 2)
                         .stroke(accent, lineWidth: f ? 4 : 0))
-                    .animation(.easeOut(duration: 0.15), value: f)
+                    .animation(Theme.Motion.focus, value: f)
             }
         }
         .buttonStyle(BareStyle())
@@ -131,7 +133,7 @@ struct PlayerButtonStyle: ButtonStyle {
                 .overlay(Capsule().stroke(Color.white.opacity(prominent ? 0 : 0.14), lineWidth: 1).opacity(f ? 0 : 1))
                 .overlay(Capsule().inset(by: -3).stroke(accent, lineWidth: f ? 4 : 0))
                 .scaleEffect(f ? 1.05 : 1)
-                .animation(.easeOut(duration: 0.15), value: f)
+                .animation(Theme.Motion.focus, value: f)
         }
     }
 }
@@ -177,7 +179,7 @@ struct PosterTileLabel: View {
                 Text(title).font(Theme.Font.ui(21, .semibold)).foregroundStyle(f ? Theme.bone : Theme.ash).lineLimit(1)
                     .frame(width: Theme.Metrics.posterSize.width, alignment: .leading)
             }
-            .animation(.easeOut(duration: 0.15), value: f)
+            .animation(Theme.Motion.focus, value: f)
         }
     }
 }
@@ -214,7 +216,7 @@ struct TabStyle: ButtonStyle {
                 .overlay(alignment: .bottom) {
                     Rectangle().fill(f && !selected ? Theme.bone.opacity(0.6) : .clear).frame(height: 3)   // the selected underline slides (see HomeView)
                 }
-                .scaleEffect(f ? 1.05 : 1).animation(.easeOut(duration: 0.15), value: f)
+                .scaleEffect(f ? 1.05 : 1).animation(Theme.Motion.focus, value: f)
         }
     }
 }
@@ -283,7 +285,7 @@ struct LandscapeTile: View {
             // A little lift and a playful tilt on focus.
             .scaleEffect(f ? 1.06 : 1)
             .rotationEffect(.degrees(f ? -0.9 : 0))
-            .animation(.spring(response: 0.35, dampingFraction: 0.62), value: f)
+            .animation(Theme.Motion.focusPop, value: f)
             .onChange(of: f) { _, now in if now { onFocus?() } }
         }
         .entrance(index)
