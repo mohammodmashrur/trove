@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.2.0
+
+**Remote and transport**
+- The remote can always move through the video: left/right seeks 10 seconds with the controls hidden
+  (revealing them so the time readout shows the new position), and the scrub bar is a focus target:
+  left/right steps through the file, holding a direction scans, and Select plays/pauses.
+- Reliable presses. tvOS 18 and later drops the first directional press routed through SwiftUI's
+  focus-move handling after a view loads and whenever the direction changes; seeking and
+  control-reveal now go straight through UIKit instead, so no press is lost.
+- No more focus dead-ends in the transport: Down from the top buttons always reaches the scrub row,
+  the 4-second auto-hide re-seats focus on the hidden-state catcher (the remote used to go dead),
+  focus is never pulled off the control you are on, and repeated seeks compound from the live
+  position instead of replaying a stale one.
+
+**Home and series pages**
+- The selected shelf tile is no longer cropped at the top when it lifts.
+- Rows no longer lurch to the start on every focus change when moving sideways.
+- A series page opens on the season you are watching, not always Season 1.
+
 ## 1.1.0
 
 **Player**

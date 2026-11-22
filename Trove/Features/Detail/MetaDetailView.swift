@@ -315,7 +315,22 @@ struct MetaDetailView: View {
     private var seasonNumbers: [Int] {
         Array(Set(resolved.videos.map { $0.season ?? -1 })).sorted()
     }
-    private var activeSeason: Int { season ?? seasonNumbers.first(where: { $0 > 0 }) ?? seasonNumbers.first ?? -1 }
+    private var activeSeason: Int {
+        if let season { return season }
+        // Land on the season the viewer is actually in, not always Season 1: the one holding
+        // the unfinished episode (else the next one after the last finished episode).
+        return defaultSeason ?? seasonNumbers.first(where: { $0 > 0 }) ?? seasonNumbers.first ?? -1
+    }
+
+    /// The season of the episode resume points at: the unfinished one, else the one after the
+    /// latest finished episode (both come from the same logic that drives the primary button).
+    private var defaultSeason: Int? {
+        if let r = resume.entry(forMeta: resolved.id),
+           let v = resolved.videos.first(where: { $0.id == r.videoId }), let s = v.season { return s }
+        if let last = resume.latest(forMeta: resolved.id), let nextId = last.nextId,
+           let v = resolved.videos.first(where: { $0.id == nextId }), let s = v.season { return s }
+        return nil
+    }
     private var visibleVideos: [MetaItem.Video] {
         resolved.videos.filter { ($0.season ?? -1) == activeSeason }
             .sorted { ($0.episode ?? 0) < ($1.episode ?? 0) }

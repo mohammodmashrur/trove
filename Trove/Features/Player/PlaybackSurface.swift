@@ -9,6 +9,13 @@ import UIKit
 /// and an audio/subtitle track picker. AetherEngine exposes no AVPlayer to
 /// hand to AVPlayerViewController, so this is deliberately hand-rolled
 /// rather than a system wrapper.
+///
+/// Focus model: every transport control is bound to the `Focus` enum so focus
+/// is always known, top and bottom bars are separate focus sections, and
+/// `moveFocus` only redirects focus that would land nowhere -- it never yanks
+/// focus off a control the user is already on. Left/right seeks from the
+/// scrub bar and from the hidden-state catcher, so the remote can always
+/// move through the video without focusing anything.
 struct PlaybackSurface: View {
     let engine: AetherEngine
     let title: String
@@ -47,9 +54,11 @@ struct PlaybackSurface: View {
     @State private var skipped: Set<Int> = []
     /// The chapter list the markers were built from, so a new file replaces them.
     @State private var chapterStamp = ""
+    /// Whether the scrub pad owns focus (drives its ring/thumb visuals).
+    @State private var scrubFocused = false
 
-    private enum Focus: Hashable { case catcher, play, skip }
-    /// Where remote focus is: on the play button while the controls show, on an invisible catcher while they don't.
+    private enum Focus: Hashable { case catcher, scrub, play, rewind, ffwd, next, sources, captions, skip }
+    /// Where remote focus is: on the transport while the controls show, on an invisible catcher while they don't.
     @FocusState private var focus: Focus?
 
     private var overlayShown: Bool { controlsVisible && !isBuffering && !suppressOverlay }
@@ -73,11 +82,12 @@ struct PlaybackSurface: View {
                 overlay.transition(.opacity)
             } else if !suppressOverlay {
                 // A sibling (never the container) that owns focus while the controls are hidden, so any
-                // remote input reveals them. The container itself must not be focusable or it swallows moves.
-                Color.clear.contentShape(Rectangle()).focusable()
+                // remote input reveals them. Left/right seek directly (and reveal, so the time readout
+                // shows the new position): the video must be scrubbable without first fishing for a
+                // control. Presses go through UIKit (RemotePad): SwiftUI's onMoveCommand drops the
+                // first press after a view loads / on direction changes (tvOS 18+, still on 27).
+                RemotePad(mode: .catcher, onSeek: { seekRelative($0) }, onReveal: revealControls)
                     .focused($focus, equals: .catcher)
-                    .onMoveCommand { _ in revealControls() }
-                    .onTapGesture { revealControls() }
                     .ignoresSafeArea()
             }
         }
@@ -106,8 +116,10 @@ struct PlaybackSurface: View {
             if !now { revealControls() }
         }
         .onChange(of: overlayShown) { _, shown in moveFocus(shown) }
-        .onChange(of: focus) { _, f in Log.player.info("focus -> \(String(describing: f), privacy: .public)") }
-        .onMoveCommand { _ in if controlsVisible { scheduleAutoHide() } }
+        .onChange(of: focus) { _, f in
+            Log.player.info("focus -> \(String(describing: f), privacy: .public)")
+            if f != nil, controlsVisible { scheduleAutoHide() }
+        }
         .onPlayPauseCommand {
             engine.togglePlayPause()
             revealControls()
@@ -157,23 +169,27 @@ struct PlaybackSurface: View {
                     if let onNext {
                         Button { onNext() } label: { Label("Next episode", systemImage: "forward.end.fill").font(Theme.Font.ui(24, .semibold)).lineLimit(1).fixedSize() }
                             .buttonStyle(PlayerButtonStyle()).focusEffectDisabled()
+                            .focused($focus, equals: .next)
                     }
                     Button { onShowSources() } label: { Label("Sources", systemImage: "list.bullet").font(Theme.Font.ui(24, .semibold)).lineLimit(1).fixedSize() }
                         .buttonStyle(PlayerButtonStyle()).focusEffectDisabled()
+                        .focused($focus, equals: .sources)
                     Button { showTrackPicker = true } label: { Image(systemName: "captions.bubble") }
                         .buttonStyle(PlayerButtonStyle()).focusEffectDisabled().accessibilityLabel("Audio and subtitles")
+                        .focused($focus, equals: .captions)
                 }
                 .layoutPriority(1)
             }
             .padding(.horizontal, Theme.Spacing.edgePadding).padding(.top, 26).padding(.bottom, 60)
             .background(LinearGradient(colors: [.black.opacity(0.62), .black.opacity(0.26), .clear], startPoint: .top, endPoint: .bottom))
-            .focusSection()   // lets Up from anywhere reach the top buttons
+            .focusSection()   // lets Up from anywhere reach the top buttons; Down from it is
+            // engine-handled through the bottom bar's focusSection (no `.onMoveCommand` here:
+            // tvOS 18 eats presses through these handlers, which swallows sideways movement).
 
             Spacer()
 
-            VStack(spacing: 22) {
-                ProgressBar(current: currentTime, buffered: bufferedTime, duration: duration)
-                    .frame(height: 10)
+            VStack(spacing: 26) {
+                scrubBar
                 ZStack {
                     HStack {
                         Text(formatted(currentTime)).lineLimit(1).fixedSize()
@@ -185,6 +201,7 @@ struct PlaybackSurface: View {
                     HStack(spacing: 28) {
                         Button { seekRelative(-10) } label: { Image(systemName: "gobackward.10") }
                             .buttonStyle(PlayerButtonStyle()).focusEffectDisabled()
+                            .focused($focus, equals: .rewind)
                         Button { engine.togglePlayPause(); revealControls() } label: {
                             Image(systemName: isPlaying ? "pause.fill" : "play.fill")
                         }
@@ -192,20 +209,72 @@ struct PlaybackSurface: View {
                         .focused($focus, equals: .play)
                         Button { seekRelative(10) } label: { Image(systemName: "goforward.10") }
                             .buttonStyle(PlayerButtonStyle()).focusEffectDisabled()
+                            .focused($focus, equals: .ffwd)
                     }
                 }
             }
             .padding(.horizontal, Theme.Spacing.edgePadding).padding(.top, 60).padding(.bottom, 14)
             .background(LinearGradient(colors: [.clear, .black.opacity(0.36), .black.opacity(0.68)], startPoint: .top, endPoint: .bottom))
+            .focusSection()   // entering from the top (or re-entering) restores the last transport control
         }
     }
 
-    /// Defer one tick so the target view exists before it is asked to take focus.
+    /// The scrub bar is a first-class focus target: focus it and left/right step through the video
+    /// (holding a direction repeats, so it scans). Nothing sits beside it horizontally, so focus
+    /// stays put while the pad consumes the presses. Select toggles play/pause, Down reaches the
+    /// buttons, Up the top bar. Presses go through UIKit (RemotePad) because SwiftUI's
+    /// onMoveCommand drops directional presses on tvOS 18+.
+    private var scrubBar: some View {
+        ZStack {
+            GeometryReader { geo in
+                let w = geo.size.width
+                let f = scrubFocused
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Color.white.opacity(f ? 0.42 : 0.28))
+                        .frame(height: f ? 14 : 10)
+                    Capsule().fill(Color.white.opacity(0.5))
+                        .frame(width: w * fraction(bufferedTime), height: f ? 14 : 10)
+                    Capsule().fill(Theme.accent)
+                        .frame(width: w * fraction(currentTime), height: f ? 14 : 10)
+                        .shadow(color: Theme.accent.opacity(f ? 0.55 : 0), radius: 10)
+                    Circle().fill(Theme.accent).frame(width: 20, height: 20)
+                        .overlay(Circle().stroke(Theme.pitch, lineWidth: 2))
+                        .offset(x: max(0, min(w - 20, w * fraction(currentTime) - 10)))
+                        .scaleEffect(f ? 1 : 0.001)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .animation(Theme.Motion.focus, value: f)
+            }
+            RemotePad(mode: .scrub,
+                      onSeek: { seekRelative($0) },
+                      onSelect: { engine.togglePlayPause(); revealControls() },
+                      onFocusChange: { scrubFocused = $0 })
+                .focused($focus, equals: .scrub)
+        }
+        .frame(height: 44)   // a generous target: one Down from the play cluster and the bar is easy to land on
+        .accessibilityLabel("Scrub")
+        .accessibilityValue("\(formatted(currentTime)) of \(formatted(duration))")
+    }
+
+    private func fraction(_ value: Double) -> CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(min(max(value / duration, 0), 1))
+    }
+
+    /// Redirect focus that would land nowhere -- never steal it from a control the user is on.
+    /// Defer one tick so the target view exists before it is asked to take focus. When the
+    /// controls hide, the focused control is being removed, so always re-seat focus (catcher,
+    /// skip button, or nothing while another overlay owns the screen).
     private func moveFocus(_ controlsShown: Bool) {
         Task { @MainActor in
-            if controlsShown { focus = .play }
-            else if skip != nil { focus = .skip }
-            else { focus = suppressOverlay ? nil : .catcher }
+            if controlsShown {
+                if let focus, focus != .catcher { return }
+                focus = skip != nil ? .skip : .play
+            } else if skip != nil {
+                focus = .skip
+            } else {
+                focus = suppressOverlay ? nil : .catcher
+            }
         }
     }
 
@@ -330,7 +399,10 @@ struct PlaybackSurface: View {
 
     private func seekRelative(_ delta: Double) {
         revealControls()
-        let target = max(0, currentTime + delta)
+        // Read the engine live: the polled `currentTime` can be a second stale, and repeated
+        // presses (a held direction scans) must compound from where playback actually is.
+        let target = max(0, engine.clock.currentTime + delta)
+        Log.player.info("seek to \(Int(target), privacy: .public)s (\(delta > 0 ? "+" : "")\(Int(delta)))")
         Task { try? await engine.seek(to: target) }
     }
 
@@ -339,26 +411,5 @@ struct PlaybackSurface: View {
         let total = Int(seconds)
         let h = total / 3600, m = (total % 3600) / 60, s = total % 60
         return h > 0 ? String(format: "%d:%02d:%02d", h, m, s) : String(format: "%d:%02d", m, s)
-    }
-}
-
-private struct ProgressBar: View {
-    let current: Double
-    let buffered: Double
-    let duration: Double
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.white.opacity(0.28))
-                Capsule().fill(Color.white.opacity(0.5)).frame(width: geo.size.width * fraction(buffered))
-                Capsule().fill(Theme.accent).frame(width: geo.size.width * fraction(current))
-            }
-        }
-    }
-
-    private func fraction(_ value: Double) -> CGFloat {
-        guard duration > 0 else { return 0 }
-        return CGFloat(min(max(value / duration, 0), 1))
     }
 }

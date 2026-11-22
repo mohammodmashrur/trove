@@ -180,7 +180,9 @@ struct HomeView: View {
             }
         }
         .onChange(of: entries.isEmpty) { _, empty in
-            if !empty { focused = .resume }
+            // Only seed focus if the user isn't already somewhere: the chrome buttons are
+            // focusable while the feed loads, and this used to yank focus off them.
+            if !empty, focused == nil { focused = .resume }
         }
         .onChange(of: category) { _, _ in refreshShelf() }
         .onChange(of: shuffleID) { _, _ in refreshShelf() }
@@ -337,7 +339,12 @@ struct HomeView: View {
             }.buttonStyle(GlassPill()).focusEffectDisabled().focused($focused, equals: .details)
         }
         .padding(.leading, Theme.Spacing.edgePadding)
-        // One press up from the hero buttons goes straight to Search (the first icon), not to the middle of the row.
+        // One press up from the hero buttons goes straight to Search (the first icon). This
+        // shortcut is load-bearing, not decorative: the chrome sits top-right and the hero
+        // buttons bottom-left, so the focus engine has no geometric path between them -- with
+        // no handler, Up from here reaches nothing at all. onMoveCommand is the only SwiftUI
+        // mechanism for the hop; its tvOS 18+ first-press drop (see RemotePad) is a known
+        // tradeoff here, so an unresponsive first Up just needs one more press.
         .onMoveCommand { if $0 == .up { focused = .search } }
     }
 
@@ -358,6 +365,8 @@ struct HomeView: View {
         }
         .padding(.horizontal, Theme.Spacing.edgePadding)
         .padding(.top, 54)
+        // The mirror of the hero shortcut: Down from the chrome has no geometric path to the
+        // hero buttons (top-right vs bottom-left), so without this the remote dead-ends here.
         .onMoveCommand { if $0 == .down { focused = .resume } }
     }
 
@@ -478,13 +487,12 @@ struct HomeView: View {
                 }
             }
             .padding(.horizontal, Theme.Spacing.edgePadding)
-            ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 20) {
                     if category == "Continue" {
                         ForEach(resume.continueWatching) { r in
                             Button { openFromResume(r) } label: {
-                                LandscapeTile(image: r.landscapeArt, fallback: r.artwork, title: r.name, metaId: r.metaId, progress: r.isFinished ? nil : r.fraction, width: 236, onFocus: { snap(proxy, r.metaId) })
+                                LandscapeTile(image: r.landscapeArt, fallback: r.artwork, title: r.name, metaId: r.metaId, progress: r.isFinished ? nil : r.fraction, width: 236)
                             }
                             .buttonStyle(BareStyle()).focusEffectDisabled().focused($focused, equals: .tile(r.metaId)).id(r.metaId)
                         }
@@ -493,7 +501,7 @@ struct HomeView: View {
                         let selId = selected?.id
                         ForEach(Array(shelfCache.enumerated()), id: \.element.id) { i, e in
                             Button { path.append(MetaRoute(addon: e.addon, item: e.item)) } label: {
-                                LandscapeTile(image: e.item.landscapeArt, fallback: e.item.poster, title: e.item.name, metaId: e.item.id, year: e.item.year, watched: isWatched(e.item), width: 236, index: i, onFocus: { snap(proxy, e.id) })
+                                LandscapeTile(image: e.item.landscapeArt, fallback: e.item.poster, title: e.item.name, metaId: e.item.id, year: e.item.year, watched: isWatched(e.item), width: 236, index: i)
                             }
                             .buttonStyle(BareStyle()).focusEffectDisabled().focused($focused, equals: .tile(e.id)).id(e.id)
                             // The tile for the title in the hero pops up a little, so you can see what's selected.
@@ -504,12 +512,13 @@ struct HomeView: View {
                         }
                     }
                 }
-                .padding(.vertical, 10)
+                // Headroom above the tiles: the selected one lifts 10pt and scales ~7pt more, and
+                // without this inset the lift read as the tile's top being cropped by the row.
+                .padding(.top, 18).padding(.bottom, 8)
             }
             .contentMargins(.horizontal, Theme.Spacing.edgePadding, for: .scrollContent)
-            }
             .shelfEdgeFade()
-            .frame(height: 236 * 9 / 16 + 12 + 30 + 20)
+            .frame(height: 236 * 9 / 16 + 12 + 30 + 34)
             .focusSection()
             .id(shuffleID)
             .opacity(shuffleOut ? 0 : 1)
@@ -541,25 +550,18 @@ struct HomeView: View {
         VStack(alignment: .leading, spacing: 18) {
             Text("Continue watching").font(Theme.Font.display(40)).foregroundStyle(Theme.bone)
                 .padding(.horizontal, Theme.Spacing.edgePadding)
-            ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(spacing: Theme.Spacing.cardGap) {
                     ForEach(resume.continueWatching) { entry in
-                        ContinueCard(entry: entry, onFocus: { snap(proxy, entry.id) }) { openFromResume(entry) }.id(entry.id)
+                        ContinueCard(entry: entry) { openFromResume(entry) }.id(entry.id)
                     }
                 }
                 .padding(.vertical, 14)
             }
             .contentMargins(.horizontal, Theme.Spacing.edgePadding, for: .scrollContent)
-            }
             .shelfEdgeFade()
             .frame(height: 300)   // card (203) + title block + ring padding; stops the scroll view claiming extra height
         }
-    }
-
-    /// The focused tile slides to the left, under the selector, and the row moves instead of the selector.
-    private func snap(_ proxy: ScrollViewProxy, _ id: String) {
-        withAnimation(.smooth(duration: 0.38)) { proxy.scrollTo(id, anchor: .leading) }
     }
 
     /// What you watched lately, finished or not, so a title is easy to find again. Titles still part-watched
@@ -571,13 +573,12 @@ struct HomeView: View {
                 Text("back to where you've been").font(Theme.Font.ui(21)).foregroundStyle(Theme.ash)
             }
             .padding(.horizontal, Theme.Spacing.edgePadding)
-            ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 22) {
                     ForEach(Array(resume.recentlyWatched.prefix(20).enumerated()), id: \.element.id) { i, r in
                         Button { openFromResume(r) } label: {
                             LandscapeTile(image: r.landscapeArt, fallback: r.artwork, title: r.name, metaId: r.metaId,
-                                          watched: r.isFinished, index: i, onFocus: { snap(proxy, r.id) })
+                                          watched: r.isFinished, index: i)
                         }
                         .buttonStyle(BareStyle()).focusEffectDisabled().id(r.id)
                     }
@@ -585,7 +586,6 @@ struct HomeView: View {
                 .padding(.vertical, 14)
             }
             .contentMargins(.horizontal, Theme.Spacing.edgePadding, for: .scrollContent)
-            }
             .shelfEdgeFade()
         }
     }
@@ -598,14 +598,12 @@ struct HomeView: View {
                 Text("just released, from shows you follow").font(Theme.Font.ui(21)).foregroundStyle(Theme.ash)
             }
             .padding(.horizontal, Theme.Spacing.edgePadding)
-            ScrollViewReader { proxy in
             ScrollView(.horizontal, showsIndicators: false) {
                 LazyHStack(alignment: .top, spacing: 22) {
                     ForEach(Array(nextUp.enumerated()), id: \.element.id) { i, n in
                         Button { openNextUp(n) } label: {
                             LandscapeTile(image: n.thumbnail ?? "https://images.metahub.space/background/medium/\(n.seriesId)/img", fallback: n.poster,
-                                          title: "\(n.showName) · \(n.label)", metaId: n.seriesId, badge: n.isNew ? "NEW" : nil, index: i,
-                                          onFocus: { snap(proxy, n.id) })
+                                          title: "\(n.showName) · \(n.label)", metaId: n.seriesId, badge: n.isNew ? "NEW" : nil, index: i)
                         }
                         .buttonStyle(BareStyle()).focusEffectDisabled().id(n.id)
                     }
@@ -613,7 +611,6 @@ struct HomeView: View {
                 .padding(.vertical, 14)
             }
             .contentMargins(.horizontal, Theme.Spacing.edgePadding, for: .scrollContent)
-            }
             .shelfEdgeFade()
         }
     }
@@ -642,12 +639,11 @@ struct HomeView: View {
                     Button { path.append(BrowseRoute(rowId: row.id, title: row.title)) } label: { RowHeader(title: row.title) }
                         .buttonStyle(BareStyle()).focusEffectDisabled()
                         .padding(.horizontal, Theme.Spacing.edgePadding)
-                    ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         LazyHStack(alignment: .top, spacing: 22) {
                             ForEach(Array(row.entries.enumerated()), id: \.element.id) { i, e in
                                 Button { path.append(MetaRoute(addon: e.addon, item: e.item)) } label: {
-                                    LandscapeTile(image: e.item.landscapeArt, fallback: e.item.poster, title: e.item.name, metaId: e.item.id, year: e.item.year, watched: isWatched(e.item), index: i, onFocus: { snap(proxy, e.id) })
+                                    LandscapeTile(image: e.item.landscapeArt, fallback: e.item.poster, title: e.item.name, metaId: e.item.id, year: e.item.year, watched: isWatched(e.item), index: i)
                                 }
                                 .buttonStyle(BareStyle()).focusEffectDisabled().id(e.id)
                             }
@@ -655,7 +651,6 @@ struct HomeView: View {
                         .padding(.vertical, 14)
                     }
                     .contentMargins(.horizontal, Theme.Spacing.edgePadding, for: .scrollContent)
-                    }
                     .shelfEdgeFade()
                 }
             }
@@ -798,7 +793,6 @@ struct HomeView: View {
 private struct ContinueCard: View {
     @Environment(\.accent) private var accent
     let entry: ResumeEntry
-    var onFocus: (() -> Void)? = nil
     let action: () -> Void
 
     private var subtitle: String {
@@ -838,31 +832,11 @@ private struct ContinueCard: View {
                     .frame(width: 360, alignment: .leading)
                 }
                 .animation(Theme.Motion.focus, value: f)
-                .onChange(of: f) { _, now in if now { onFocus?() } }
             }
         }
         .buttonStyle(BareStyle()).focusEffectDisabled()
         .accessibilityLabel(entry.name)
     }
-}
-
-
-/// Staggered enter (~60 ms apart) that re-runs whenever the selected title changes;
-/// the exit is just a quick fade (exits should be softer than enters).
-private struct Stagger: ViewModifier {
-    let index: Int
-    let key: String?
-    func body(content: Content) -> some View {
-        content
-            .id("\(key ?? "")-\(index)")
-            .transition(.asymmetric(
-                insertion: .opacity.combined(with: .offset(y: 14))
-                    .animation(.timingCurve(0.2, 0.8, 0.2, 1, duration: 0.46).delay(Double(index) * 0.06)),
-                removal: .opacity.animation(.easeOut(duration: 0.12))))
-    }
-}
-private extension View {
-    func stagger(_ i: Int, _ key: String?) -> some View { modifier(Stagger(index: i, key: key)) }
 }
 
 

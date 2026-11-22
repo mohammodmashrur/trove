@@ -238,8 +238,6 @@ struct LandscapeTile: View {
     var width: CGFloat = 292
     /// Position in its shelf: drives the staggered entrance.
     var index: Int = 0
-    /// Called when the tile gains focus (a shelf uses it to slide itself under the selector).
-    var onFocus: (() -> Void)? = nil
     @State private var grown = false
 
     var body: some View {
@@ -286,7 +284,6 @@ struct LandscapeTile: View {
             .scaleEffect(f ? 1.06 : 1)
             .rotationEffect(.degrees(f ? -0.9 : 0))
             .animation(Theme.Motion.focusPop, value: f)
-            .onChange(of: f) { _, now in if now { onFocus?() } }
         }
         .entrance(index)
         .onAppear { withAnimation(.easeOut(duration: 0.9).delay(0.25)) { grown = true } }
