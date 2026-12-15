@@ -14,6 +14,9 @@ struct RemoteLibraryItem: Codable, Sendable {
     var ctime: Date?
     var mtime: Date?
     var state: State
+    /// Top-level fields Stremio sends that Trove doesn't model (e.g. `behaviorHints`), carried through a
+    /// push untouched so writing a record never strips them.
+    var extras: [String: JSONValue] = [:]
 
     struct State: Codable, Sendable {
         var lastWatched: Date?
@@ -27,6 +30,8 @@ struct RemoteLibraryItem: Codable, Sendable {
         /// Stremio's bitfield of watched episodes. Trove can't build one, so it is passed through untouched.
         var watched: String?
         var noNotif: Bool
+        /// State fields Trove doesn't model (e.g. `last_vid_released`), carried through a push untouched.
+        var extras: [String: JSONValue] = [:]
 
         static let empty = State(lastWatched: nil, timeWatched: 0, timeOffset: 0, overallTimeWatched: 0, timesWatched: 0,
                                  flaggedWatched: 0, duration: 0, videoId: nil, watched: nil, noNotif: false)
@@ -57,7 +62,12 @@ struct RemoteLibraryItem: Codable, Sendable {
             videoId = try? c.decodeIfPresent(String.self, forKey: .videoId)
             watched = try? c.decodeIfPresent(String.self, forKey: .watched)
             noNotif = (try? c.decodeIfPresent(Bool.self, forKey: .noNotif)) ?? false
+            extras = RemoteLibraryItem.capturingExtras(from: decoder, known: Self.knownKeys)
         }
+
+        /// Raw JSON keys this struct models; everything else is kept in `extras`.
+        private static let knownKeys: Set<String> = ["lastWatched", "timeWatched", "timeOffset", "overallTimeWatched",
+            "timesWatched", "flaggedWatched", "duration", "video_id", "watched", "noNotif"]
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
@@ -71,6 +81,7 @@ struct RemoteLibraryItem: Codable, Sendable {
             try c.encode(videoId, forKey: .videoId)
             try c.encode(watched, forKey: .watched)
             try c.encode(noNotif, forKey: .noNotif)
+            RemoteLibraryItem.emitExtras(extras, to: encoder)
         }
 
         private static func number(_ c: KeyedDecodingContainer<CodingKeys>, _ k: CodingKeys) -> Int {
@@ -106,7 +117,12 @@ struct RemoteLibraryItem: Codable, Sendable {
         ctime = (try? c.decodeIfPresent(String.self, forKey: .ctime)).flatMap { $0 }.flatMap(Self.parse)
         mtime = (try? c.decodeIfPresent(String.self, forKey: .mtime)).flatMap { $0 }.flatMap(Self.parse)
         state = (try? c.decodeIfPresent(State.self, forKey: .state)) ?? .empty
+        extras = Self.capturingExtras(from: decoder, known: Self.knownKeys)
     }
+
+    /// Raw JSON keys this struct models; everything else is kept in `extras`.
+    private static let knownKeys: Set<String> = ["_id", "name", "type", "poster", "posterShape", "removed", "temp",
+                                                 "_ctime", "_mtime", "state"]
 
     func encode(to encoder: Encoder) throws {
         var c = encoder.container(keyedBy: CodingKeys.self)
@@ -120,6 +136,24 @@ struct RemoteLibraryItem: Codable, Sendable {
         try c.encode(ctime.map(Self.format), forKey: .ctime)
         try c.encode(mtime.map(Self.format), forKey: .mtime)
         try c.encode(state, forKey: .state)
+        Self.emitExtras(extras, to: encoder)
+    }
+
+    /// Decodes every key not in `known` into a `JSONValue` map, so a push can re-send unmodeled fields verbatim.
+    static func capturingExtras(from decoder: Decoder, known: Set<String>) -> [String: JSONValue] {
+        guard let dyn = try? decoder.container(keyedBy: DynamicCodingKey.self) else { return [:] }
+        var out: [String: JSONValue] = [:]
+        for key in dyn.allKeys where !known.contains(key.stringValue) {
+            if let v = try? dyn.decode(JSONValue.self, forKey: key) { out[key.stringValue] = v }
+        }
+        return out
+    }
+
+    /// Writes carried-through fields back into the same object alongside the modeled keys.
+    static func emitExtras(_ extras: [String: JSONValue], to encoder: Encoder) {
+        guard !extras.isEmpty else { return }
+        var dyn = encoder.container(keyedBy: DynamicCodingKey.self)
+        for (k, v) in extras { try? dyn.encode(v, forKey: DynamicCodingKey(k)) }
     }
 
     // ISO-8601 with milliseconds, as Stremio writes it; parsing also accepts the no-fraction form.

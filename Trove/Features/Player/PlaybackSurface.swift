@@ -56,6 +56,14 @@ struct PlaybackSurface: View {
     @State private var chapterStamp = ""
     /// Whether the scrub pad owns focus (drives its ring/thumb visuals).
     @State private var scrubFocused = false
+    /// A light position readout shown while seeking with the controls hidden, so Left/Right can scrub the
+    /// video without summoning (and stealing focus into) the full transport. Self-dismisses after a beat.
+    @State private var seekHUDVisible = false
+    @State private var seekHUDTask: Task<Void, Never>?
+    /// Where the last press aimed, held until the engine's clock actually lands there. Rapid presses must
+    /// compound from this pending target, not from `engine.clock.currentTime`: an async seek hasn't moved the
+    /// clock yet when the next press fires, so reading the clock each time would collapse Right×3 into +10.
+    @State private var seekTarget: Double?
 
     private enum Focus: Hashable { case catcher, scrub, play, rewind, ffwd, next, sources, captions, skip }
     /// Where remote focus is: on the transport while the controls show, on an invisible catcher while they don't.
@@ -72,7 +80,10 @@ struct PlaybackSurface: View {
                 .ignoresSafeArea()
 
 
-            if isBuffering {
+            // The spinner yields to the seek HUD during a mid-playback seek (`.seeking` sets isBuffering):
+            // a rapid Right-Right-Right should show the moving position, not a "Buffering…" spinner. It still
+            // shows on the initial load and on a genuine stall once the HUD has faded (~2 s).
+            if isBuffering && !(seekHUDVisible && hasStarted) {
                 loadingOverlay.transition(.opacity)
             }
             if let skip, !isBuffering {
@@ -81,14 +92,21 @@ struct PlaybackSurface: View {
             if overlayShown {
                 overlay.transition(.opacity)
             } else if !suppressOverlay {
-                // A sibling (never the container) that owns focus while the controls are hidden, so any
-                // remote input reveals them. Left/right seek directly (and reveal, so the time readout
-                // shows the new position): the video must be scrubbable without first fishing for a
-                // control. Presses go through UIKit (RemotePad): SwiftUI's onMoveCommand drops the
-                // first press after a view loads / on direction changes (tvOS 18+, still on 27).
-                RemotePad(mode: .catcher, onSeek: { seekRelative($0) }, onReveal: revealControls)
+                // A sibling (never the container) that owns focus while the controls are hidden, so Up/Down
+                // reveal them. Left/right seek WITHOUT revealing (`reveal: false`): the whole point is to
+                // forward/back repeatedly without the transport popping up and parking focus on a button,
+                // which stopped the next Left/Right from seeking. A light HUD (below) shows the new position
+                // instead. Presses go through UIKit (RemotePad): SwiftUI's onMoveCommand drops the first
+                // press after a view loads / on direction changes (tvOS 18+, still on 27).
+                RemotePad(mode: .catcher, onSeek: { seekRelative($0, reveal: false) }, onReveal: revealControls)
                     .focused($focus, equals: .catcher)
                     .ignoresSafeArea()
+            }
+
+            // Hidden-state scrub readout. Not gated on `overlayShown` (that would tear down the catcher and
+            // move focus); it is a passive, non-focusable layer that fades itself out.
+            if seekHUDVisible && !overlayShown && !suppressOverlay {
+                seekHUD.transition(.opacity)
             }
         }
         .onAppear {
@@ -106,6 +124,7 @@ struct PlaybackSurface: View {
         .onDisappear {
             pollTask?.cancel()
             hideTask?.cancel()
+            seekHUDTask?.cancel()
             onFinalProgress(currentTime, duration)
             engine.stop(resetDisplayCriteria: true, finalTeardown: true)
             UIApplication.shared.isIdleTimerDisabled = false
@@ -354,6 +373,9 @@ struct PlaybackSurface: View {
                 currentTime = engine.clock.currentTime
                 bufferedTime = engine.clock.bufferedPosition
                 duration = engine.duration
+                // Drop the pending seek target once the clock has caught up to it, so the readout and the next
+                // compounding press go back to the live position.
+                if let t = seekTarget, abs(currentTime - t) < 1.5 { seekTarget = nil }
                 if case .playing = engine.state {
                     isPlaying = true
                 } else {
@@ -391,19 +413,71 @@ struct PlaybackSurface: View {
                 // four @State values and re-runs this view, and most of a film is watched with the
                 // controls hidden, where nothing finer than a second is read from them. The Up next
                 // card counts: it hides the transport (suppressOverlay) but shows the seconds left.
-                let readingTheClock = overlayShown || suppressOverlay || skip != nil
+                let readingTheClock = overlayShown || suppressOverlay || skip != nil || seekHUDVisible
                 try? await Task.sleep(for: .milliseconds(readingTheClock ? 500 : 1000))
             }
         }
     }
 
-    private func seekRelative(_ delta: Double) {
-        revealControls()
-        // Read the engine live: the polled `currentTime` can be a second stale, and repeated
-        // presses (a held direction scans) must compound from where playback actually is.
-        let target = max(0, engine.clock.currentTime + delta)
+    /// Seek by `delta` seconds. `reveal` true (scrub bar, ±10 buttons) shows the full transport; false
+    /// (the hidden-state catcher) keeps the controls hidden and shows only the light position HUD, so the
+    /// remote can forward/back repeatedly without the transport grabbing focus.
+    private func seekRelative(_ delta: Double, reveal: Bool = true) {
+        if reveal { revealControls() } else { flashSeekHUD() }
+        // Compound from the pending target when there is one (presses faster than the seek lands), otherwise
+        // from the live clock (the polled `currentTime` can be a second stale). Clamp to the known duration so
+        // a burst of forwards can't overshoot the end.
+        let base = seekTarget ?? engine.clock.currentTime
+        let dur = engine.duration
+        var target = max(0, base + delta)
+        if dur > 0 { target = min(target, dur) }
+        seekTarget = target
         Log.player.info("seek to \(Int(target), privacy: .public)s (\(delta > 0 ? "+" : "")\(Int(delta)))")
         Task { try? await engine.seek(to: target) }
+    }
+
+    /// The position to show while scrubbing: the pending seek target if one is in flight, else the live clock.
+    private var displayTime: Double { seekTarget ?? currentTime }
+
+    /// Show the hidden-state position readout and arm its self-dismiss. Re-armed on every seek, so holding
+    /// a direction keeps it up and it fades a couple of seconds after the last press.
+    private func flashSeekHUD() {
+        if !seekHUDVisible { withAnimation(.easeOut(duration: 0.2)) { seekHUDVisible = true } }
+        seekHUDTask?.cancel()
+        seekHUDTask = Task {
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled else { return }
+            withAnimation(.easeIn(duration: 0.4)) { seekHUDVisible = false }
+        }
+    }
+
+    /// A compact, non-focusable scrub readout: current time, remaining, and a thin progress line.
+    private var seekHUD: some View {
+        VStack {
+            Spacer()
+            VStack(spacing: 14) {
+                HStack {
+                    Text(formatted(displayTime)).lineLimit(1).fixedSize()
+                    Spacer()
+                    Text("-" + formatted(max(0, duration - displayTime))).lineLimit(1).fixedSize()
+                }
+                .font(Theme.Font.ui(24, .semibold)).monospacedDigit().foregroundStyle(Theme.bone)
+                .shadow(color: .black.opacity(0.7), radius: 8)
+                GeometryReader { geo in
+                    let w = geo.size.width
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.28)).frame(height: 8)
+                        Capsule().fill(Theme.accent).frame(width: w * fraction(displayTime), height: 8)
+                    }
+                    .frame(maxHeight: .infinity, alignment: .center)
+                }
+                .frame(height: 8)
+            }
+            .padding(.horizontal, Theme.Spacing.edgePadding).padding(.bottom, 56)
+            .background(LinearGradient(colors: [.clear, .black.opacity(0.4), .black.opacity(0.72)], startPoint: .top, endPoint: .bottom))
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func formatted(_ seconds: Double) -> String {

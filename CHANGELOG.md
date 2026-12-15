@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.3.0
+
+**Home**
+- A new left navigation rail — Home, Search, Movies, TV Shows, Library, Settings and Profile — reachable with Left from anywhere on the home screen. It expands to labels on focus and sits flush to the leading edge as a translucent band over the hero, replacing the old top-right icon cluster.
+
+**Player**
+- Left and right now seek repeatedly with the controls hidden; each press compounds, so three presses is +30 seconds, and a light position readout flashes while you scan. The full transport still appears on Up/Down.
+
+**Stremio account**
+- Optional write-back. By default Trove still only reads your account. A new **Settings > Advanced** switch, **Save changes to Stremio** (off by default), writes the titles you add or remove and your watch progress back to your account so they show up in your other Stremio apps. Fields Trove doesn't model are carried through untouched, and a title you remove locally is no longer resurrected by a sync.
+
+**Recommendations**
+- Sharper suggestions: genres common to almost every title are down-weighted so "Because you watched…" follows the genres that actually distinguish your taste; a finished title no longer reappears under a different id; and each top title's own genres widen the personal pool.
+
 ## 1.2.0
 
 **Remote and transport**

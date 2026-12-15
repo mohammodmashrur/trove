@@ -76,8 +76,57 @@ struct HomeView: View {
     /// Seconds each banner slide stays up before sliding to the next.
     private static let slideInterval: Duration = .seconds(9)
 
-    private enum Focus: Hashable { case resume, trove, sources, search, settings, library, profile, details, tab(String), tile(String) }
+    private enum Focus: Hashable { case resume, trove, sources, search, settings, library, profile, details, tab(String), tile(String), rail(String) }
     private let client = AddonClient()
+
+    /// The left navigation rail. One always-visible column of icons that expands to labels on focus, so Search,
+    /// Movies, TV Shows and the rest are one press away from anywhere on Home (the old top-right chrome was a
+    /// geometric dead-end from the rows). Lives as a leading overlay, so it shows only on Home and never over a
+    /// pushed Detail/Player or a presented cover.
+    private enum RailItem: String, CaseIterable, Identifiable {
+        case home = "Home", search = "Search", movies = "Movies", shows = "TV Shows", library = "Library", settings = "Settings", profile = "Profile"
+        var id: String { rawValue }
+        var icon: String {
+            switch self {
+            case .home: return "house.fill"
+            case .search: return "magnifyingglass"
+            case .movies: return "film.stack"
+            case .shows: return "tv"
+            case .library: return "square.stack"
+            case .settings: return "puzzlepiece.extension"
+            case .profile: return "person.crop.circle"
+            }
+        }
+    }
+
+    private var railExpanded: Bool { if case .rail = focused { return true } else { return false } }
+    /// A full-height sidebar flush to the leading edge. Collapsed it is a slim icon column; focused it widens to
+    /// show labels, and the content reserves the extra width so the expansion pushes it right instead of covering
+    /// it (Apple TV / Netflix behaviour). The band is a translucent wash so the hero reads through it.
+    // The icon column / expanded panel width, measured INSIDE the TV-safe area. The band itself runs from the
+    // physical screen edge (through the overscan margin) to the right of this, so it is always flush left.
+    private let railCollapsedCol: CGFloat = 58
+    private let railExpandedCol: CGFloat = 288
+    private var railCol: CGFloat { railExpanded ? railExpandedCol : railCollapsedCol }
+    private let railGap: CGFloat = 36
+    /// How far to pull the bar back out toward the physical edge, into the TV-safe margin, so the icons hug the
+    /// left rather than floating a full safe-inset in. (The overlay's own origin is already the safe-area edge.)
+    private let railEdgePull: CGFloat = 44
+    /// Leading inset for the hero/rows so they sit just past the bar (content already carries safe-area padding
+    /// and the house edge margin, so we only add what the bar needs beyond those).
+    private var railContentInset: CGFloat { max(0, railCol + railGap - railEdgePull - Theme.Spacing.edgePadding) }
+
+    private func openRail(_ item: RailItem) {
+        switch item {
+        case .home: category = "Tonight"; focused = .resume          // focusing the hero scrolls it back into view
+        case .search: showSearch = true
+        case .movies: category = "Movies"; focused = .tab("Movies")
+        case .shows: category = "Series"; focused = .tab("Series")
+        case .library: showLibrary = true
+        case .settings: showSettings = true
+        case .profile: showProfile = true
+        }
+    }
 
     /// The title shown in the hero. Looks in the whole pool too, because the shelf (Movies, Series, Anime...) draws from it.
     private var selected: BandEntry? { entries.first { $0.id == selectedId } ?? allEntries.first { $0.id == selectedId } ?? entries.first }
@@ -103,14 +152,19 @@ struct HomeView: View {
                                    height: geo.size.height + inset.top + inset.bottom - peek)
                         rowsSection
                             .safeAreaPadding(.horizontal, inset.leading)
+                            .padding(.leading, railContentInset)   // sit beside the bar, same as the hero
                             .frame(width: geo.size.width + inset.leading + inset.trailing)
                     }
+                    // Content slides with the bar so the expansion never lands on top of the hero or a tile.
+                    .animation(Theme.Motion.focus, value: railExpanded)
                 }
                 .ignoresSafeArea()
                 // One continuous ground for the whole page: the rows sit directly on it (no separate slab).
                 .background(Theme.pitch.ignoresSafeArea())
                 // ONE glow for the whole page, fixed to the screen, so hero and rows share the same light (no seam).
                 .overlay { TreasureGlow(intensity: 0.42).environment(\.accent, tint.accent).animation(.easeInOut(duration: 0.9), value: tint.accent).ignoresSafeArea() }
+                // The navigation bar: a solid, full-height band flush to the leading screen edge.
+                .overlay(alignment: .leading) { sideRail }
             }
             .navigationDestination(for: BrowseRoute.self) { route in
                 BrowseGridView(route: route, store: store,
@@ -230,6 +284,8 @@ struct HomeView: View {
                 shelf.padding(.top, 18)
             }
             .padding(.bottom, 4)
+            // Reserve the bar's column so the title, buttons and shelf always sit beside it, never under it.
+            .padding(.leading, railContentInset)
             counter
         }
         // Artwork sits in a background so a tall poster can never inflate the hero's layout.
@@ -339,35 +395,77 @@ struct HomeView: View {
             }.buttonStyle(GlassPill()).focusEffectDisabled().focused($focused, equals: .details)
         }
         .padding(.leading, Theme.Spacing.edgePadding)
-        // One press up from the hero buttons goes straight to Search (the first icon). This
-        // shortcut is load-bearing, not decorative: the chrome sits top-right and the hero
-        // buttons bottom-left, so the focus engine has no geometric path between them -- with
-        // no handler, Up from here reaches nothing at all. onMoveCommand is the only SwiftUI
-        // mechanism for the hop; its tvOS 18+ first-press drop (see RemotePad) is a known
-        // tradeoff here, so an unresponsive first Up just needs one more press.
-        .onMoveCommand { if $0 == .up { focused = .search } }
+        // A focus group, like the rail and the rows: three peers (rail | hero | rows) so Left reaches the rail
+        // and Right/Down return to the content without dead-ending. Search and the other destinations now live
+        // in the left rail (reachable with Left), so the old Up→Search hop is gone with the top-right chrome.
+        .focusSection()
     }
 
+    // The wordmark only: Search, Your Trove, Settings and Profile moved to the side rail, which the remote
+    // can always reach with Left. (The old top-right icon cluster had no geometric path from the rows and
+    // needed load-bearing onMoveCommand hops; the rail removes the need for them.)
     private var chrome: some View {
         HStack {
             TroveWordmark(size: 48, color: Theme.bone).shadow(color: .black.opacity(0.5), radius: 10)
             Spacer()
-            HStack(spacing: 18) {
-                Button { showSearch = true } label: { Image(systemName: "magnifyingglass") }
-                    .buttonStyle(IconButton()).focusEffectDisabled().accessibilityLabel("Search").focused($focused, equals: .search)
-                Button { showLibrary = true } label: { Image(systemName: "square.stack") }
-                    .buttonStyle(IconButton()).focusEffectDisabled().accessibilityLabel("Your Trove").focused($focused, equals: .library)
-                Button { showSettings = true } label: { Image(systemName: "puzzlepiece.extension") }
-                    .buttonStyle(IconButton()).focusEffectDisabled().accessibilityLabel("Add-ons and settings").focused($focused, equals: .settings)
-                Button { showProfile = true } label: { FocusLabel { f in AvatarView(profile: profile).overlay(Circle().inset(by: -5).stroke(tint.accent, lineWidth: f ? 4 : 0)) } }
-                    .buttonStyle(BareStyle()).focusEffectDisabled().accessibilityLabel("Profile").focused($focused, equals: .profile)
-            }
         }
         .padding(.horizontal, Theme.Spacing.edgePadding)
         .padding(.top, 54)
-        // The mirror of the hero shortcut: Down from the chrome has no geometric path to the
-        // hero buttons (top-right vs bottom-left), so without this the remote dead-ends here.
-        .onMoveCommand { if $0 == .down { focused = .resume } }
+    }
+
+    private var sideRail: some View {
+        VStack(spacing: 10) {
+            ForEach(RailItem.allCases) { item in
+                Button { openRail(item) } label: {
+                    FocusLabel { f in
+                        HStack(spacing: 20) {
+                            railIcon(item, focused: f).frame(width: 40, height: 40)
+                            if railExpanded {
+                                Text(item.rawValue).font(Theme.Font.ui(25, .semibold))
+                                    .foregroundStyle(f ? Theme.pitch : Theme.bone).lineLimit(1).fixedSize()
+                                    .transition(.opacity)
+                            }
+                        }
+                        .padding(.horizontal, railExpanded ? 18 : 0)
+                        .frame(maxWidth: .infinity, alignment: railExpanded ? .leading : .center)
+                        .frame(height: 56)
+                        .background { if f { Capsule().fill(tint.accent) } }
+                        .animation(Theme.Motion.focus, value: f)
+                    }
+                }
+                .buttonStyle(BareStyle()).focusEffectDisabled()
+                .accessibilityLabel(item.rawValue)
+                .focused($focused, equals: .rail(item.rawValue))
+            }
+        }
+        .padding(.trailing, railExpanded ? 18 : 0)
+        .frame(width: railCol, alignment: .leading)
+        .frame(maxHeight: .infinity, alignment: .center)
+        .background {
+            // A translucent wash carried out to the physical leading edge: darkest at the edge so the icons stay
+            // legible, fading to clear on the inner side so the hero artwork reads through and the bar belongs to it.
+            ZStack(alignment: .trailing) {
+                LinearGradient(colors: [Theme.pitch.opacity(railExpanded ? 0.9 : 0.5),
+                                        Theme.pitch.opacity(railExpanded ? 0.55 : 0.0)],
+                               startPoint: .leading, endPoint: .trailing)
+                if railExpanded { Rectangle().fill(Theme.hair).frame(width: 1) }
+            }
+            .ignoresSafeArea()
+        }
+        // Pull the whole bar back toward the physical edge so the icons hug the left, not a full safe-inset in.
+        .padding(.leading, -railEdgePull)
+        .animation(Theme.Motion.focus, value: railExpanded)
+        .focusSection()
+    }
+
+    @ViewBuilder private func railIcon(_ item: RailItem, focused f: Bool) -> some View {
+        if item == .profile {
+            AvatarView(profile: profile).frame(width: 42, height: 42)
+                .overlay(Circle().inset(by: -4).stroke(f ? Theme.pitch : .clear, lineWidth: 3))
+        } else {
+            Image(systemName: item.icon).font(.system(size: 27, weight: .semibold))
+                .foregroundStyle(f ? Theme.pitch : Theme.bone)
+        }
     }
 
     /// Vertical slide counter on the left edge (current position among the banner slides).
@@ -381,8 +479,9 @@ struct HomeView: View {
             }
             Text("\(n)").font(Theme.Font.ui(19, .semibold)).foregroundStyle(ink.soft)
         }
-        .frame(maxHeight: .infinity, alignment: .center).padding(.leading, 38).padding(.bottom, 260)
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Trailing edge: the leading edge now belongs to the navigation rail.
+        .frame(maxHeight: .infinity, alignment: .center).padding(.trailing, 38).padding(.bottom, 260)
+        .frame(maxWidth: .infinity, alignment: .trailing)
         .opacity(n > 1 ? 1 : 0)
         .animation(Theme.easing, value: selectedId)
         .allowsHitTesting(false).accessibilityHidden(true)
@@ -664,7 +763,7 @@ struct HomeView: View {
 
     private var emptyState: some View {
         EmptyMessage(icon: "puzzlepiece.extension", title: "No add-ons yet",
-                     message: "Open Settings (top right) to sign in or add a source.")
+                     message: "Press Left for the menu, then Settings, to sign in or add a source.")
     }
 
     // MARK: Data

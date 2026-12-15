@@ -20,7 +20,7 @@ To work, Trove contacts other services directly from your Apple TV: public catal
 
 ## Stremio account (optional)
 
-If you sign in to Stremio, Trove reads your library and watch progress from Stremio's servers using the sign-in key, and fetches your account email address to show your name. Trove only reads your account; it never writes changes back. If you turn on "Sync sources with Stremio" in Settings > Advanced, the list of sources in your account is also read. That data is held by Stremio under Stremio's policy. Signing out deletes the key from your Apple TV. You can delete your Stremio account with Stremio.
+If you sign in to Stremio, Trove reads your library and watch progress from Stremio's servers using the sign-in key, and fetches your account email address to show your name. By default Trove only reads your account. If you turn on "Save changes to Stremio" in Settings > Advanced, the titles you add or remove and your watch progress are written back to your Stremio account so they appear on your other Stremio apps. If you turn on "Sync sources with Stremio", your source list is read too (and written back when "Save changes to Stremio" is also on). That data is held by Stremio under Stremio's policy. Signing out deletes the key from your Apple TV. You can delete your Stremio account with Stremio.
 
 ## On-device processing
 

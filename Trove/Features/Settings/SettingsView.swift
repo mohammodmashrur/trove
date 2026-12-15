@@ -11,6 +11,7 @@ struct SettingsView: View {
     @State private var editing: Addon?
     @State private var showLegal = false
     @State private var addonSyncOn = Features.accountAddonSync
+    @State private var writeBackOn = Features.writesToStremioAccount
     @Environment(AddonSync.self) private var addonSync
 
     var body: some View {
@@ -39,7 +40,23 @@ struct SettingsView: View {
                                         .foregroundStyle(addonSyncOn ? Theme.emberText : Theme.slate)
                                 }
                             }
-                            Text("Off by default. When on, the source list from your Stremio account is copied here. Trove only reads your account and never changes it. Only use sources you have the right to use.")
+                            Text("Off by default. When on, the source list from your Stremio account is copied here. Only use sources you have the right to use.")
+                                .font(Theme.Font.ui(20)).foregroundStyle(Theme.slate).padding(.horizontal, 6)
+
+                            PanelRow {
+                                writeBackOn.toggle()
+                                UserDefaults.standard.set(writeBackOn, forKey: Features.writeBackKey)
+                                if writeBackOn { Task { await sync.syncNow() } } else { sync.clearPending() }
+                            } content: {
+                                HStack {
+                                    Label("Save changes to Stremio", systemImage: "square.and.arrow.up")
+                                        .font(Theme.Font.ui(27, .semibold)).foregroundStyle(Theme.bone)
+                                    Spacer()
+                                    Text(writeBackOn ? "On" : "Off").font(Theme.Font.ui(24, .semibold))
+                                        .foregroundStyle(writeBackOn ? Theme.emberText : Theme.slate)
+                                }
+                            }
+                            Text("Off by default. When on, titles you add or remove and where you stopped are written back to your Stremio account, so changes made here show up on your other Stremio apps. If \"Sync sources with Stremio\" is also on, your source list is written back too. When off, Trove only reads your account.")
                                 .font(Theme.Font.ui(20)).foregroundStyle(Theme.slate).padding(.horizontal, 6)
                         }
                     }
@@ -136,7 +153,7 @@ struct SettingsView: View {
             } content: {
                 accountLine(account.isSyncing || sync.isSyncing ? "Syncing…" : "Sync now", syncSubtitle, icon: "arrow.triangle.2.circlepath")
             }
-            PanelRow { account.signOut() } content: {
+            PanelRow { sync.clearPending(); account.signOut() } content: {
                 accountLine("Sign out", nil, icon: "rectangle.portrait.and.arrow.right")
             }
             if let e = account.lastError ?? sync.lastError {

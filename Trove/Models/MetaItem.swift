@@ -129,12 +129,17 @@ extension MetaItem {
         return id.hasPrefix("tt") ? "imdb" : "other"
     }
 
-    var titleKey: String {
-        let name = self.name.lowercased()
+    var titleKey: String { Self.titleKey(name: name, type: type) }
+
+    /// The cross-namespace identity from a bare name and type, so callers that only hold those (taste
+    /// signals, library/resume entries) can match the same title that a catalogue returns under a
+    /// different id namespace.
+    static func titleKey(name: String, type: String) -> String {
+        let n = name.lowercased()
             .folding(options: [.diacriticInsensitive, .widthInsensitive], locale: nil)
             .components(separatedBy: CharacterSet.alphanumerics.inverted).filter { !$0.isEmpty }.joined(separator: " ")
         let kind = type == "series" || type == "anime" ? "s" : "m"
-        return "\(kind)|\(name)"
+        return "\(kind)|\(n)"
     }
 
     /// Enough to put in front of someone: real artwork, and either a rating, a description or a year.

@@ -18,7 +18,7 @@ Your watchlist and progress, a fast cinematic home screen, and a playback engine
 
 - **Home built for the couch.** Tonight, Movies, Series and Anime tabs, a hero carousel with artwork-aware colour, Continue watching, and a New episodes row.
 - **Search, library and title pages** with seasons, episodes and per-title progress. The library sorts by recently added, A-Z or newest first.
-- **Stremio account sign-in by QR code**, no typing on the remote. Trove only **reads** your library, progress and add-on list. It never writes to your account.
+- **Stremio account sign-in by QR code**, no typing on the remote. By default Trove only **reads** your library, progress and add-on list; writing changes back to your account is opt-in (Settings > Advanced).
 - **Add-on support.** Cinemeta is built in for catalogue data. Anything else is added by you.
 - **Native player** powered by [AetherEngine](https://github.com/superuser404notfound/AetherEngine): HDR and Dolby Vision, plus TrueHD/Atmos and DTS:X audio where your hardware supports them, subtitles, and an audio and subtitle track picker.
 - **Skip intro and skip recap**, read from the chapters a file already carries. No network call, and nothing about what you watch leaves the device. Files without named chapters show no button.
@@ -77,7 +77,7 @@ Install the new release the same way over the old one; your data stays. To remov
 
 1. Launch Trove and agree to the Terms and Privacy Policy.
 2. Optional: scan the QR code to sign in to your Stremio account, or choose **Skip for now**.
-3. Sources are yours to add under **Add-ons > Add your own source**, or by turning on **Sync sources with Stremio** in Settings so your account's add-ons are copied (read-only).
+3. Sources are yours to add under **Add-ons > Add your own source**, or by turning on **Sync sources with Stremio** in Settings so your account's add-ons are copied in (and written back only if you also turn on **Save changes to Stremio**).
 
 ## Disclaimer
 

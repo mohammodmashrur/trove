@@ -19,7 +19,10 @@ final class LibrarySync {
     private weak var account: AccountStore?
     private var library: LibraryStore?
     private var resume: ResumeStore?
+    /// Titles changed locally and not yet accepted by the account. Persisted, so a removal or a resume save
+    /// survives the app being killed before the delayed push runs, and merge won't resurrect it from a pull.
     private var dirty = Set<String>()
+    private static let dirtyKey = "Trove.sync.dirty.v1"
     private var remoteCache: [String: RemoteLibraryItem] = [:]
     /// Titles the account has watched through (finished or flagged watched): they get a tick.
     private(set) var watchedIds: Set<String> = []
@@ -53,9 +56,16 @@ final class LibrarySync {
         self.account = account
         self.library = library
         self.resume = resume
+        dirty = Set(UserDefaults.standard.stringArray(forKey: Self.dirtyKey) ?? [])
         library.onChange = { [weak self] id in self?.markDirty(id) }
         resume.onChange = { [weak self] id in self?.markDirty(id) }
     }
+
+    private func persistDirty() { UserDefaults.standard.set(Array(dirty), forKey: Self.dirtyKey) }
+
+    /// Drop every pending local change. Called when write-back is turned off and on sign-out, so a pull is
+    /// never held back by edits that will now never be pushed.
+    func clearPending() { pushTask?.cancel(); dirty.removeAll(); persistDirty() }
 
     private var isSignedIn: Bool { if case .signedIn = account?.status { return true } else { return false } }
 
@@ -63,6 +73,7 @@ final class LibrarySync {
     func markDirty(_ metaId: String) {
         guard Features.writesToStremioAccount, isSignedIn || Self.fixture != nil else { return }
         dirty.insert(metaId)
+        persistDirty()
         pushTask?.cancel()
         pushTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(12))
@@ -91,8 +102,18 @@ final class LibrarySync {
             let remote: [RemoteLibraryItem]
             if let fixture = Self.fixture { remote = fixture } else { remote = try await StremioAPI.libraryItems(authKey: key) }
             remoteCache = Dictionary(remote.map { ($0.id, $0) }, uniquingKeysWith: { a, b in (a.mtime ?? .distantPast) >= (b.mtime ?? .distantPast) ? a : b })
-            let result = Self.merge(remote: Array(remoteCache.values), library: library, resume: resume)
-            dirty.formUnion(result.localNewer)
+            // Read-only is the default, and must stay purely read-only: the pending set (which merge skips)
+            // only ever holds real local edits, which `markDirty` queues solely when write-back is on. So with
+            // write-back off there is nothing pending, merge never skips, and a newer account change always
+            // wins. Self-heal any pending left over from an earlier on-session.
+            if !Features.writesToStremioAccount, !dirty.isEmpty { dirty.removeAll(); persistDirty() }
+            let result = Self.merge(remote: Array(remoteCache.values), library: library, resume: resume, pending: dirty)
+            // Only when writing back: queue the titles the account has older than us, and protect them from a
+            // pull clobber until they are pushed. Off: localNewer is ignored (read-only), nothing is skipped.
+            if Features.writesToStremioAccount, !result.localNewer.isEmpty {
+                dirty.formUnion(result.localNewer)
+                persistDirty()
+            }
             watchedCount = remoteCache.values.filter { Self.isWatched($0) }.count
             watchedIds = Set(remoteCache.values.filter { (!$0.removed || $0.temp) && ($0.state.timesWatched > 0 || $0.state.flaggedWatched > 0) }.map(\.id))
             UserDefaults.standard.set(watchedCount, forKey: "Trove.sync.watched")
@@ -109,7 +130,9 @@ final class LibrarySync {
     struct MergeResult { var added = 0; var removed = 0; var resumed = 0; var localNewer: Set<String> = [] }
 
     /// Pure merge step (also used by the debug fixture). Newer modification time wins per title.
-    static func merge(remote: [RemoteLibraryItem], library: LibraryStore, resume: ResumeStore) -> MergeResult {
+    /// `pending` holds titles with local changes not yet pushed: they are skipped so a pull can't undo a
+    /// local removal or overwrite a local resume point before the account has heard about it.
+    static func merge(remote: [RemoteLibraryItem], library: LibraryStore, resume: ResumeStore, pending: Set<String> = []) -> MergeResult {
         var result = MergeResult()
         var libAdds: [LibraryItem] = []
         var libRemoves = Set<String>()
@@ -117,6 +140,7 @@ final class LibrarySync {
         let remoteIds = Set(remote.map(\.id))
 
         for r in remote {
+            if pending.contains(r.id) { continue }   // local change wins until it is pushed
             let mtime = r.mtime ?? .distantPast
             let localLib = library.items.first { $0.id == r.id }
             let localResume = resume.entries.filter { $0.metaId == r.id }.max { $0.updatedAt < $1.updatedAt }
@@ -199,18 +223,25 @@ final class LibrarySync {
                 item.state.lastWatched = latest.updatedAt
                 item.state.timeWatched = max(item.state.timeWatched, Int(latest.time * 1000))
                 item.state.overallTimeWatched = max(item.state.overallTimeWatched, item.state.timeWatched)
-                if latest.isFinished { item.state.flaggedWatched = 1; item.state.timesWatched = max(item.state.timesWatched, 1) }
+                // Only a film is "watched" from finishing it. A series' watched-through state is the
+                // per-episode `watched` bitfield (which Trove passes through untouched); flagging the whole
+                // show watched because one episode finished is wrong -- Home's own finished check excludes
+                // series for exactly this reason.
+                if latest.isFinished, item.type != "series" {
+                    item.state.flaggedWatched = 1; item.state.timesWatched = max(item.state.timesWatched, 1)
+                }
             }
             item.mtime = now
             changes.append(item)
         }
-        guard !changes.isEmpty else { dirty.subtract(ids); return }
+        guard !changes.isEmpty else { dirty.subtract(ids); persistDirty(); return }
         #if DEBUG
         if Self.fixture != nil {
             if let data = try? JSONEncoder().encode(changes), let s = String(data: data, encoding: .utf8) {
                 Log.sync.info("push payload (fixture, not sent): \(s, privacy: .public)")
             }
             dirty.subtract(ids)
+            persistDirty()
             return
         }
         #endif
@@ -219,6 +250,7 @@ final class LibrarySync {
             try await StremioAPI.putLibraryItems(authKey: key, items: changes)
             for c in changes { remoteCache[c.id] = c }
             dirty.subtract(ids)
+            persistDirty()
             lastSynced = Date()
             lastError = nil
             Log.sync.info("pushed \(changes.count, privacy: .public) items")

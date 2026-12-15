@@ -7,11 +7,16 @@ struct TasteSignals: Sendable {
     var genreWeights: [String: Double] = [:]
     /// Titles that anchor "Because you watched ...", strongest first.
     var anchors: [Anchor] = []
-    /// Everything already watched or finished: discovery rows skip these.
+    /// Everything already watched or finished (by id). Discovery rows skip these.
     var watched: Set<String> = []
-    /// Everything already saved to the library.
+    /// Everything already saved to the library (by id).
     var saved: Set<String> = []
-    /// How many separate signals there are: gates how personal Home gets.
+    /// The same two sets keyed by cross-namespace `titleKey`, so a title the viewer finished as `tt…`
+    /// is still recognised when a catalogue returns it as `tmdb:…` (ids alone let watched titles leak back).
+    var watchedKeys: Set<String> = []
+    var savedKeys: Set<String> = []
+    /// How many signals with usable genre information there are: gates how personal Home gets. A seed with
+    /// no genres (common for Stremio account items before lookup) does NOT count -- it carries no taste.
     var strength = 0
 
     struct Anchor: Sendable { let id: String; let type: String; let name: String; let genres: [String]; let weight: Double }
@@ -21,11 +26,20 @@ struct TasteSignals: Sendable {
     var isPersonal: Bool { strength >= 3 && !genreWeights.isEmpty }
     var topGenres: [String] { genreWeights.sorted { $0.value > $1.value }.map(\.key) }
 
-    /// How well a title's genres match what the viewer likes (0...1).
-    func affinity(_ genres: [String]?) -> Double {
-        guard let genres, !genres.isEmpty, let top = genreWeights.values.max(), top > 0 else { return 0 }
-        let s = genres.reduce(0) { $0 + (genreWeights[$1] ?? 0) } / top
-        return min(1, s / 2)
+    func hasWatched(_ item: MetaItem) -> Bool { watched.contains(item.id) || watchedKeys.contains(item.titleKey) }
+    func hasSaved(_ item: MetaItem) -> Bool { saved.contains(item.id) || savedKeys.contains(item.titleKey) }
+
+    /// How well a title's genres match what the viewer likes (0...1), with per-genre `idf` weights that
+    /// down-weight ubiquitous genres (Drama, Comedy, Action sit on almost everything) so the match is driven
+    /// by the specific genres that distinguish taste. Normalised by twice the strongest single idf-weighted
+    /// genre, so one top-genre match scores ~0.5 and two reach the cap — scores spread out instead of all
+    /// piling up at 1.
+    func affinity(_ genres: [String]?, idf: (String) -> Double = { _ in 1 }) -> Double {
+        guard let genres, !genres.isEmpty else { return 0 }
+        let top = genreWeights.map { $0.value * idf($0.key) }.max() ?? 0
+        guard top > 0 else { return 0 }
+        let s = genres.reduce(0.0) { $0 + (genreWeights[$1] ?? 0) * idf($1) }
+        return min(1, s / (top * 2))
     }
 }
 
@@ -87,13 +101,49 @@ enum HomePlanner {
 
     static func build(pool: [Addon], signals: TasteSignals, shown: Set<String>, client: AddonClient) async -> HomeFeedCache.Restored {
         let plans = makePlans(pool: pool, signals: signals)
-        let results = await fetch(plans.flatMap(\.requests), client: client)
+
+        // Widen the personal-row pool with extra genre-targeted fetches for the viewer's top anchors, in
+        // parallel with the main catalogue fetch rather than after it. These add coverage for taste genres
+        // that aren't in today's rotation; the stack exposes no per-title "similar" source, so this is
+        // content-based (genre) widening, not collaborative similarity. A miss just falls back to the
+        // discovery pool, as before.
+        async let resultsTask = fetch(plans.flatMap(\.requests), client: client)
+        async let candidatesTask: [BandEntry] = signals.isPersonal
+            ? candidates(for: signals.anchors, pool: pool, client: client) : []
+        let results = await resultsTask
+        let candidatePool = await candidatesTask
+
+        // Inverse document frequency for genre weighting: a genre on almost every title (Drama, Comedy)
+        // carries little taste signal, so it is down-weighted; a rare one (Documentary, Animation) counts
+        // more. Document frequency is counted only over the genre-neutral catalogues (trending, popular,
+        // new, top-rated) — never the genre rows, whose whole job is to over-represent single genres and
+        // would otherwise make a liked genre look "common" and cancel its own weight.
+        // Allow-list, not a deny-list: only the catalogues with no genre bias of their own. anime and add-on
+        // catalogues (`.other`) lean toward particular genres, so counting them would skew the frequencies the
+        // same way the genre rows would.
+        func isNeutral(_ kind: Kind) -> Bool {
+            switch kind {
+            case .trending, .popularMovies, .popularSeries, .newReleases, .topRated: return true
+            default: return false
+            }
+        }
+        let neutralKeys: Set<String> = Set(plans.filter { isNeutral($0.kind) }.flatMap { $0.requests.map(\.key) })
+        var genreDF: [String: Int] = [:]
+        var docCount = 0
+        for (key, list) in results where neutralKeys.contains(key) {
+            for m in list { docCount += 1; for g in Set(m.genres ?? []) { genreDF[g, default: 0] += 1 } }
+        }
+        let docs = Double(max(docCount, 1))
+        // Clamp the upper end: a genre that happens not to appear in the neutral sample at all would otherwise
+        // get log(1 + docs) ≈ 6, enough for a barely-liked rare genre to outrank the viewer's actual top genre.
+        func idf(_ g: String) -> Double { min(3.0, log(1 + docs / Double((genreDF[g] ?? 0) + 1))) }
 
         var rows: [BrowseRow] = []
         var allEntries: [BandEntry] = []
         var used: [String: Int] = [:]           // how often a title already appears higher up (by dedup key)
         var byId: [String: BandEntry] = [:]
         let mix = 0.15 + 0.7 * signals.confidence   // how hard taste re-ranks popular lists
+        func affinity(_ genres: [String]?) -> Double { signals.affinity(genres, idf: idf) }
         // One salt for the whole build, from the day: a row keeps its order all day instead of
         // reshuffling on every rebuild, and still looks different tomorrow.
         let salt = Calendar.current.ordinality(of: .day, in: .era, for: Date()) ?? 0
@@ -114,13 +164,13 @@ enum HomePlanner {
             for i in 0..<(lists.map(\.count).max() ?? 0) {
                 for l in lists where i < l.count && seen.insert(l[i].item) { merged.append(l[i]) }
             }
-            if excludingWatched { merged = merged.filter { !signals.watched.contains($0.item.id) } }
+            if excludingWatched { merged = merged.filter { !signals.hasWatched($0.item) } }
             // Re-rank: the source's own order (which is its popularity) blended with taste, nudged by a
             // stable per-title value rather than a random one, so the row is the same all day.
             let n = Double(max(merged.count, 1))
             let scored = merged.enumerated().map { i, e -> (BandEntry, Double) in
                 let base = 1 - Double(i) / n
-                return (e, base * (1 - mix) + signals.affinity(e.item.genres) * mix
+                return (e, base * (1 - mix) + affinity(e.item.genres) * mix
                            + e.item.substance * 0.08 + stableNudge(e.item.id, salt: salt) * 0.03)
             }
             return scored.sorted { $0.1 > $1.1 }.map(\.0)
@@ -160,23 +210,29 @@ enum HomePlanner {
             }
         }
 
-        // Personal rows are built from everything fetched, then slotted near the top as the signal grows.
-        let discovery = Array(byId.values)
+        // Personal rows are built from the discovery pool PLUS the fetched candidates (titles similar to
+        // the viewer's anchors), deduped, then slotted near the top as the signal grows.
+        var discovery = Array(byId.values)
+        if !candidatePool.isEmpty {
+            var seen = TitleDedup()
+            for e in discovery { _ = seen.insert(e.item) }
+            for e in candidatePool where seen.insert(e.item) { discovery.append(e) }
+        }
         var personal: [BrowseRow] = []
         if signals.isPersonal {
-            let candidates = discovery.filter { !signals.saved.contains($0.item.id) }
+            let candidateRows = discovery.filter { !signals.hasSaved($0.item) && !signals.hasWatched($0.item) }
             func rank(_ e: BandEntry) -> Double {
-                signals.affinity(e.item.genres) + (shown.contains(e.item.id) ? -0.3 : 0)
+                affinity(e.item.genres) + (shown.contains(e.item.id) ? -0.3 : 0)
                     + e.item.substance * 0.1 + stableNudge(e.item.id, salt: salt) * 0.05
             }
-            let ranked = candidates.sorted { rank($0) > rank($1) }
+            let ranked = candidateRows.sorted { rank($0) > rank($1) }
             if ranked.count >= 6 { personal.append(BrowseRow(id: "for-you", title: "Picked for you", entries: Array(ranked.prefix(20)))) }
             // More signal, more anchors: "Because you watched ..." rows.
             let anchorCount = signals.strength >= 25 ? 3 : signals.strength >= 10 ? 2 : 1
             for a in signals.anchors.prefix(anchorCount) {
                 let want = Set(a.genres)
                 guard !want.isEmpty else { continue }
-                let like = discovery.filter { $0.item.id != a.id && !signals.watched.contains($0.item.id) && !($0.item.genres ?? []).isEmpty }
+                let like = discovery.filter { $0.item.id != a.id && !signals.hasWatched($0.item) && !($0.item.genres ?? []).isEmpty }
                     .map { e -> (BandEntry, Int) in (e, Set(e.item.genres ?? []).intersection(want).count) }
                     .filter { $0.1 >= min(2, want.count) }
                     .sorted { $0.1 > $1.1 }.map(\.0)
@@ -283,6 +339,43 @@ enum HomePlanner {
         return plans
     }
 
+    // MARK: Candidate generation
+
+    /// Extra candidates for the personal rows: the genre catalogues for each of the viewer's top three
+    /// anchors, re-ranked by how many genres they share with that anchor, wrapped as BandEntry. This is
+    /// content-based (genre) widening — the add-on stack exposes no per-title "similar"/"recommended"
+    /// source — so it adds coverage for taste genres that aren't in today's rotation rather than true
+    /// collaborative similarity. Fetched in parallel with its own 6 s deadline so it can never hold the
+    /// feed back; a miss just yields fewer candidates and the rows fall back to the discovery pool.
+    private static func candidates(for anchors: [TasteSignals.Anchor], pool: [Addon], client: AddonClient) async -> [BandEntry] {
+        func opener(_ type: String) -> Addon? { pool.first { $0.manifest.supports(resource: "meta", type: type) } ?? pool.first }
+        let typed: [(anchor: TasteSignals.Anchor, addon: Addon)] = anchors.prefix(3).compactMap { a in
+            guard !a.genres.isEmpty else { return nil }
+            let type = a.type == "series" ? "series" : "movie"
+            return opener(type).map { (a, $0) }
+        }
+        guard !typed.isEmpty else { return [] }
+        return await withTaskGroup(of: [BandEntry]?.self) { group in
+            for (a, addon) in typed {
+                let type = a.type == "series" ? "series" : "movie"
+                group.addTask {
+                    let items = await MetaExtrasLoader.similar(type: type, genres: a.genres, excluding: a.id)
+                    return items.map { BandEntry(addon: addon, item: $0, source: "similar") }
+                }
+            }
+            group.addTask { try? await Task.sleep(for: .seconds(6)); return nil }   // the deadline
+            var out: [BandEntry] = []
+            var answered = 0
+            for await list in group {
+                guard let list else { group.cancelAll(); break }   // deadline hit first
+                out.append(contentsOf: list)
+                answered += 1
+                if answered == typed.count { group.cancelAll(); break }
+            }
+            return out
+        }
+    }
+
     // MARK: Fetching
 
     /// All requests at once, with a deadline: a slow add-on can't hold Home back, it just misses this round.
@@ -323,20 +416,24 @@ extension TasteSignals {
         }
         var genresById: [String: [String]] = [:]
 
+        // strength only grows on a signal that actually carries genres: a seed with none tells us nothing
+        // about taste, and counting it used to inflate confidence (and how hard popular rows got re-ranked).
         for e in taste.events {
             add(e.genres, e.completionFraction * decay(e.watchedAt, half: 30))
-            out.strength += 1
+            if !e.genres.isEmpty { out.strength += 1 }
             if e.completionFraction >= 0.9 { out.watched.insert(e.metaId) }
             genresById[e.metaId] = e.genres
         }
         for item in library.items {
             let w = 0.8 * decay(item.addedAt, half: 60)
-            add(item.genres, w); out.strength += 1; out.saved.insert(item.id)
+            add(item.genres, w)
+            if !item.genres.isEmpty { out.strength += 1 }
+            out.saved.insert(item.id); out.savedKeys.insert(MetaItem.titleKey(name: item.name, type: item.type))
             genresById[item.id] = item.genres
             anchor(item.id, item.type, item.name, item.genres, w)
         }
         for r in resume.entries {
-            if r.isFinished { out.watched.insert(r.metaId) }
+            if r.isFinished { out.watched.insert(r.metaId); out.watchedKeys.insert(MetaItem.titleKey(name: r.name, type: r.type)) }
             if let g = genresById[r.metaId] { anchor(r.metaId, r.type, r.name, g, (r.isFinished ? 1.0 : 0.6) * decay(r.updatedAt, half: 45)) }
         }
         // Stremio's own record of what was watched and saved: titles with no genres yet are looked up once.
@@ -346,8 +443,10 @@ extension TasteSignals {
         for s in seeds {
             let g = genresById[s.id] ?? GenreCache.cached(s.id) ?? []
             let w = s.weight * decay(s.date, half: 90)
-            add(g, w); out.strength += 1
-            if s.watched { out.watched.insert(s.id) } else { out.saved.insert(s.id) }
+            add(g, w)
+            if !g.isEmpty { out.strength += 1 }
+            let key = MetaItem.titleKey(name: s.name, type: s.type)
+            if s.watched { out.watched.insert(s.id); out.watchedKeys.insert(key) } else { out.saved.insert(s.id); out.savedKeys.insert(key) }
             anchor(s.id, s.type, s.name, g, w)
         }
         out.anchors = anchors.values.sorted { $0.weight > $1.weight }
