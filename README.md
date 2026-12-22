@@ -2,10 +2,10 @@
 
 # Trove
 
-**A native tvOS library and player for Apple TV.**
+**A native library and player for Apple TV and iPhone.**
 Your watchlist and progress, a fast cinematic home screen, and a playback engine built for home-theatre formats.
 
-![tvOS 18+](https://img.shields.io/badge/tvOS-18%2B-black) ![Swift 6](https://img.shields.io/badge/Swift-6-orange) ![Licence MIT](https://img.shields.io/badge/licence-MIT-blue)
+![tvOS 18+](https://img.shields.io/badge/tvOS-18%2B-black) ![iOS 18+](https://img.shields.io/badge/iOS-18%2B-black) ![Swift 6](https://img.shields.io/badge/Swift-6-orange) ![Licence MIT](https://img.shields.io/badge/licence-MIT-blue)
 
 <img src="docs/images/02-signin.png" width="820" alt="Trove sign-in screen with a QR code">
 
@@ -20,6 +20,7 @@ Your watchlist and progress, a fast cinematic home screen, and a playback engine
 - **Search, library and title pages** with seasons, episodes and per-title progress. The library sorts by recently added, A-Z or newest first.
 - **Stremio account sign-in by QR code**, no typing on the remote. By default Trove only **reads** your library, progress and add-on list; writing changes back to your account is opt-in (Settings > Advanced).
 - **Add-on support.** Cinemeta is built in for catalogue data. Anything else is added by you.
+- **Profiles.** Separate history, library and recommendations for each person on a device. One primary profile syncs with Stremio.
 - **Native player** powered by [AetherEngine](https://github.com/superuser404notfound/AetherEngine): HDR and Dolby Vision, plus TrueHD/Atmos and DTS:X audio where your hardware supports them, subtitles, and an audio and subtitle track picker.
 - **Skip intro and skip recap**, read from the chapters a file already carries. No network call, and nothing about what you watch leaves the device. Files without named chapters show no button.
 - **Binge-ready.** The Up next card rides out the credits showing the real time left, hands over when the episode actually ends, and has the following episode's sources ready before it does.
@@ -73,6 +74,15 @@ open Trove.xcodeproj
 
 Install the new release the same way over the old one; your data stays. To remove: highlight Trove on the Apple TV Home Screen, press and hold the touchpad, and choose **Delete App**.
 
+## Install on iPhone
+
+You need **iOS 18 or later**. There is no tap-to-install: the IPA has to be signed with your own Apple ID.
+
+- **Sideloading tool:** download `Trove-<version>-iOS-unsigned.ipa` from the [latest release](../../releases/latest), then install it with AltStore, SideStore or Sideloadly using your Apple ID.
+- **Xcode:** follow Route A, choosing the **TroveMobile** target and your iPhone.
+
+On the iPhone, turn on **Settings > Privacy & Security > Developer Mode**. With a free Apple ID the app must be re-signed every 7 days.
+
 ## Using it
 
 1. Launch Trove and agree to the Terms and Privacy Policy.
@@ -96,7 +106,8 @@ The software is provided **"as is", without warranty of any kind** (see [LICENSE
 
 | Path | What's there |
 |---|---|
-| `Trove/` | The app: SwiftUI views, models, persistence, player |
+| `Trove/` | The Apple TV app, plus the models, persistence and playback code both apps share |
+| `TroveMobile/` | The iPhone screens |
 | `Vendor/AetherEngineKit/` | Local Swift package that pins AetherEngine (exact version) and its feature traits |
 | `Scripts/generate-legal.py` | Single source for the in-app legal text and `docs/legal` |
 | `project.yml` | XcodeGen project definition (the `.xcodeproj` is generated) |

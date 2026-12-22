@@ -66,17 +66,19 @@ actor TintExtractor {
         // finds the strongest colour family, so opposing hues (orange sky + teal sea) never average into mud.
         let bins = 24
         var weight = [Double](repeating: 0, count: bins), satSum = [Double](repeating: 0, count: bins)
-        var vividTotal = 0.0
+        var vividTotal = 0.0, colourful = 0.0
         for s in samples {
             var h: CGFloat = 0, sa: CGFloat = 0, br: CGFloat = 0, al: CGFloat = 0
             UIColor(red: s.r, green: s.g, blue: s.b, alpha: 1).getHue(&h, saturation: &sa, brightness: &br, alpha: &al)
             guard sa > 0.3, br > 0.35 else { continue }
-            let wgt = Double(sa * br)
+            // Cubed saturation: a small, punchy splash of colour beats a large area of skin, sand or haze.
+            let wgt = Double(sa * sa * sa * br * br)
+            colourful += Double(sa * br)
             let k = min(bins - 1, Int(Double(h) * Double(bins)))
             weight[k] += wgt; satSum[k] += wgt * Double(sa); vividTotal += wgt
         }
         var accent = Theme.rose
-        if vividTotal / Double(samples.count) > 0.012 {   // monochrome / muted posters keep the house accent
+        if colourful / Double(samples.count) > 0.012 {   // monochrome / muted posters keep the house accent
             // Smooth over neighbouring bins, take the peak, then average hue + saturation around it.
             let smooth = (0..<bins).map { weight[($0 + bins - 1) % bins] + weight[$0] * 2 + weight[($0 + 1) % bins] }
             let peak = smooth.indices.max { smooth[$0] < smooth[$1] } ?? 0
@@ -87,7 +89,8 @@ actor TintExtractor {
                 vx += cos(hue) * weight[k]; vy += sin(hue) * weight[k]; ws += satSum[k]; sw += weight[k]
             }
             var ah = atan2(vy, vx) / (2 * .pi); if ah < 0 { ah += 1 }
-            let sat = min(1.0, max(0.78, sw > 0 ? ws / sw + 0.12 : 0.75))
+            // Always pushed close to full colour: buttons in the artwork's literal shade come out tan and dull.
+            let sat = min(0.96, max(0.88, sw > 0 ? ws / sw + 0.2 : 0.9))
             accent = Color(UIColor(hue: CGFloat(ah), saturation: CGFloat(sat), brightness: 1.0, alpha: 1))
         }
         if accent == Theme.rose {
@@ -96,7 +99,7 @@ actor TintExtractor {
                               blue: samples.reduce(0) { $0 + $1.b } / Double(samples.count), alpha: 1)
             var h: CGFloat = 0, sa: CGFloat = 0, br: CGFloat = 0, al: CGFloat = 0
             avg.getHue(&h, saturation: &sa, brightness: &br, alpha: &al)
-            accent = sa > 0.08 ? Color(UIColor(hue: h, saturation: 0.62, brightness: 1.0, alpha: 1)) : Color(hex: 0xDDE3F0)
+            accent = sa > 0.08 ? Color(UIColor(hue: h, saturation: 0.85, brightness: 1.0, alpha: 1)) : Color(hex: 0xDDE3F0)
         }
         return TitleTint(tint: Color(tint), deep: Color(deep), leftLuma: leftLuma, accent: accent)
     }

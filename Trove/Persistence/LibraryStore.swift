@@ -27,10 +27,11 @@ final class LibraryStore {
     /// Fires with a title's id after a local change, so account sync can queue it.
     var onChange: ((String) -> Void)?
     // UserDefaults, not files: tvOS only guarantees writes to Caches and defaults.
-    private static let key = "Trove.library.v1"
+    private let key: String
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.key),
+    init(scope: ProfileScope) {
+        key = scope.key("Trove.library.v1")
+        if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([LibraryItem].self, from: data) { items = decoded }
     }
 
@@ -58,6 +59,6 @@ final class LibraryStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: Self.key) }
+        if let data = try? JSONEncoder().encode(items) { UserDefaults.standard.set(data, forKey: key) }
     }
 }

@@ -41,11 +41,12 @@ struct MetaDetailView: View {
         .environment(\.accent, tint.accent)
         .animation(.easeInOut(duration: 0.6), value: tint.accent)
         .background { ZStack { Theme.pitch; TreasureGlow(intensity: 0.5).environment(\.accent, tint.accent) }.ignoresSafeArea() }
-        .task(id: backdrop) { if let b = backdrop { tint = await TintExtractor.shared.tint(for: b); AppAccent.shared.set(tint.accent) } }
+        .task(id: backdrop) { if let b = backdrop { tint = await TintExtractor.shared.tint(for: b) } }
+        .titleAccent(backdrop)
         .task { await loadMeta() }
         .task { extras = await MetaExtrasLoader.load(type: item.type, id: item.id) }
         .task(id: resolved.genres?.joined(separator: ",")) {
-            similar = await MetaExtrasLoader.similar(type: item.type, genres: resolved.genres ?? [], excluding: item.id)
+            similar = await MetaExtrasLoader.similar(type: item.type, genres: resolved.genres ?? [], people: resolved.people, excluding: item.id)
         }
         .task {
             guard openSources, !didAutoOpen, !item.type.isEmpty else { return }

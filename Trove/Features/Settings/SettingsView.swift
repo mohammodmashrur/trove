@@ -60,6 +60,20 @@ struct SettingsView: View {
                                 .font(Theme.Font.ui(20)).foregroundStyle(Theme.slate).padding(.horizontal, 6)
                         }
                     }
+                    if account.isSignedIn {
+                        PanelRow {
+                            sync.setSyncsHistory(!sync.syncsHistory)
+                            if sync.syncsHistory { Task { await sync.syncNow() } }
+                        } content: {
+                            HStack {
+                                Label("Primary profile (syncs history)", systemImage: "person.crop.circle.badge.checkmark")
+                                    .font(Theme.Font.ui(27, .semibold)).foregroundStyle(Theme.bone)
+                                Spacer()
+                                Text(sync.syncsHistory ? "On" : "Off").font(Theme.Font.ui(24, .semibold))
+                                    .foregroundStyle(sync.syncsHistory ? Theme.emberText : Theme.slate)
+                            }
+                        }
+                    }
                     sectionLabel("About").padding(.top, 14)
                     PanelRow { showLegal = true } content: {
                         Label("Legal, privacy & licences", systemImage: "doc.text").font(Theme.Font.ui(27, .semibold)).foregroundStyle(Theme.bone)

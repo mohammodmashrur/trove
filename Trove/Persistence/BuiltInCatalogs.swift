@@ -27,7 +27,8 @@ enum BuiltInCatalogs {
             for await (i, a) in group { if let a { out.append((i, a)) } }
             return out.sorted { $0.0 < $1.0 }.map(\.1)
         }
-        if !loaded.isEmpty { await cache.set(loaded) }
+        // A cancelled load may hold only some sources; don't keep that for the life of the app.
+        if !loaded.isEmpty, !Task.isCancelled { await cache.set(loaded) }
         return loaded
     }
 

@@ -15,6 +15,7 @@ struct ProfileView: View {
     var onConnect: () -> Void = {}
 
     @State private var confirmSignOut = false
+    @Environment(Profiles.self) private var profiles
 
     var body: some View {
         HStack(alignment: .center, spacing: 72) {
@@ -76,6 +77,16 @@ struct ProfileView: View {
                             Label("Connect Stremio", systemImage: "qrcode")
                                 .font(Theme.Font.ui(27, .semibold)).foregroundStyle(Theme.bone)
                         }
+                    }
+                }
+                section("Who's watching") {
+                    PanelRow(action: {
+                        onDismiss()
+                        // Let this page close before the screen behind it is replaced.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { profiles.choosing = true }
+                    }) {
+                        Label("Switch profile", systemImage: "person.2")
+                            .font(Theme.Font.ui(27, .semibold)).foregroundStyle(Theme.bone)
                     }
                 }
                 section("Account") {

@@ -10,17 +10,16 @@ struct FocusLabel<Content: View>: View {
 struct EmberPill: ButtonStyle {
     @Environment(\.accent) private var accent
     @Environment(\.heroInk) private var ink
-    /// On bright artwork the accent is deepened and given white text, so the button never melts into the picture.
-    private var base: Color { ink.bright ? accent.mix(with: .black, by: 0.12) : accent }
+    private var base: Color { accent }
     private var label: Color { base.luma > 0.55 ? Theme.pitch : .white }
     func makeBody(configuration: Configuration) -> some View {
         FocusLabel { f in
             configuration.label.font(Theme.Font.ui(27, .semibold)).foregroundStyle(label)
                 .padding(.horizontal, 38).frame(height: 74)
-                .background(Capsule().fill(f ? base.mix(with: .white, by: 0.12) : base))
-                .overlay(Capsule().stroke(ink.bright ? Color.white.opacity(0.35) : Color.white.opacity(0.22), lineWidth: 1.5))
+                .background(Capsule().fill(base.richFill))
+                .overlay(Capsule().stroke(Color.white.opacity(0.22), lineWidth: 1.5))
                 .shadow(color: Color.black.opacity(0.35), radius: 14, y: 6)
-                .shadow(color: accent.opacity(f ? 0.6 : 0), radius: f ? 30 : 0, y: f ? 8 : 0)
+                .shadow(color: accent.opacity(f ? 0.75 : 0.35), radius: f ? 32 : 18, y: f ? 8 : 4)
                 .scaleEffect(f ? 1.07 : 1).animation(Theme.Motion.focusPop, value: f)
         }
     }
@@ -34,8 +33,8 @@ struct GlassPill: ButtonStyle {
                 .padding(.horizontal, 38).frame(height: 74)
                 // Frosted so it reads on any artwork, then tinted to suit the text colour.
                 .background(.ultraThinMaterial, in: Capsule())
-                .background(Capsule().fill(f ? (ink.bright ? Color.white.opacity(0.85) : Theme.glassLift) : (ink.bright ? Color.white.opacity(0.55) : Color.black.opacity(0.28))))
-                .overlay(Capsule().stroke(ink.bright ? Color.black.opacity(0.10) : Color.white.opacity(0.14), lineWidth: 1).opacity(f ? 0 : 1))
+                .background(Capsule().fill(f ? Theme.glassLift : Color.black.opacity(0.4)))
+                .overlay(Capsule().stroke(Color.white.opacity(0.14), lineWidth: 1).opacity(f ? 0 : 1))
                 .scaleEffect(f ? 1.06 : 1).animation(Theme.Motion.focus, value: f)
         }
     }

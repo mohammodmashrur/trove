@@ -13,8 +13,8 @@ struct CachedFeed: Codable {
 }
 
 enum HomeFeedCache {
-    private static var url: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("home-feed.v2.json")
+    private static func url(_ scope: ProfileScope) -> URL {
+        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent(scope.homeFeedFile)
     }
 
     @MainActor static func snapshot(entries: [BandEntry], pool: [BandEntry], rows: [BrowseRow]) -> CachedFeed {
@@ -26,8 +26,9 @@ enum HomeFeedCache {
             .withAddons(addons)
     }
 
-    static func save(_ feed: CachedFeed) {
-        let target = url
+    /// `scope` is whose feed this is: pass the one captured when the build began, in case the profile changed since.
+    static func save(_ feed: CachedFeed, scope: ProfileScope) {
+        let target = url(scope)
         Task.detached(priority: .utility) {
             if let data = try? JSONEncoder().encode(feed) { try? data.write(to: target, options: .atomic) }
         }
@@ -36,7 +37,7 @@ enum HomeFeedCache {
     struct Restored { let entries: [BandEntry]; let pool: [BandEntry]; let rows: [BrowseRow] }
 
     @MainActor static func load(maxAge: TimeInterval) -> Restored? {
-        guard let data = try? Data(contentsOf: url), let feed = try? JSONDecoder().decode(CachedFeed.self, from: data),
+        guard let data = try? Data(contentsOf: url(.current)), let feed = try? JSONDecoder().decode(CachedFeed.self, from: data),
               Date().timeIntervalSince(feed.savedAt) < maxAge, !feed.entries.isEmpty else { return nil }
         func e(_ c: CachedFeed.CEntry) -> BandEntry? { feed.addons[c.addon].map { BandEntry(addon: $0, item: c.item, source: c.source) } }
         return Restored(entries: feed.entries.compactMap(e), pool: feed.pool.compactMap(e),

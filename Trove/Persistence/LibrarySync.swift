@@ -14,7 +14,7 @@ final class LibrarySync {
     private(set) var lastSynced: Date?
     private(set) var lastError: String?
     /// Titles the Stremio account says have been watched (any progress, or marked watched).
-    private(set) var watchedCount = UserDefaults.standard.integer(forKey: "Trove.sync.watched")
+    private(set) var watchedCount: Int
 
     private weak var account: AccountStore?
     private var library: LibraryStore?
@@ -22,7 +22,43 @@ final class LibrarySync {
     /// Titles changed locally and not yet accepted by the account. Persisted, so a removal or a resume save
     /// survives the app being killed before the delayed push runs, and merge won't resurrect it from a pull.
     private var dirty = Set<String>()
-    private static let dirtyKey = "Trove.sync.dirty.v1"
+    private let dirtyKey: String
+    private let watchedKey: String
+    /// The one profile whose library and progress are tied to Stremio. The account holds a single history, so no
+    /// other profile may ever read it or write to it.
+    nonisolated static let primaryKey = "Trove.sync.primary"
+    private let scopeID: String
+    private let declinedKey: String
+    /// Bumped on every change so views re-read the answers below, which live in UserDefaults.
+    private var historyRevision = 0
+
+    var syncsHistory: Bool {
+        _ = historyRevision
+        return UserDefaults.standard.string(forKey: Self.primaryKey) == scopeID
+    }
+
+    /// True until there is a primary profile, or this one has said the history isn't theirs.
+    var needsHistoryAnswer: Bool {
+        _ = historyRevision
+        return UserDefaults.standard.string(forKey: Self.primaryKey) == nil && !UserDefaults.standard.bool(forKey: declinedKey)
+    }
+
+    /// Makes this the primary profile (taking over from any other), or stops it being one.
+    func setSyncsHistory(_ on: Bool) {
+        let wasPrimary = syncsHistory
+        UserDefaults.standard.set(!on, forKey: declinedKey)
+        if on { UserDefaults.standard.set(scopeID, forKey: Self.primaryKey) }
+        else if wasPrimary { UserDefaults.standard.removeObject(forKey: Self.primaryKey) }
+        historyRevision += 1
+        if !on { forgetAccountHistory() }
+    }
+
+    /// Drops what the account told us, so it stops shaping this profile's suggestions.
+    private func forgetAccountHistory() {
+        clearPending()
+        remoteCache = [:]; watchedIds = []; watchedCount = 0; lastSynced = nil; lastError = nil
+        UserDefaults.standard.set(0, forKey: watchedKey)
+    }
     private var remoteCache: [String: RemoteLibraryItem] = [:]
     /// Titles the account has watched through (finished or flagged watched): they get a tick.
     private(set) var watchedIds: Set<String> = []
@@ -52,16 +88,26 @@ final class LibrarySync {
     private var pushTask: Task<Void, Never>?
     private var lastPulledKey: String?
 
+    init(scope: ProfileScope) {
+        dirtyKey = scope.key("Trove.sync.dirty.v1")
+        watchedKey = scope.key("Trove.sync.watched")
+        watchedCount = UserDefaults.standard.integer(forKey: watchedKey)
+        scopeID = scope.id
+        declinedKey = scope.key("Trove.sync.declined")
+        // A profile that is no longer primary keeps nothing from the account, even across launches.
+        if UserDefaults.standard.string(forKey: Self.primaryKey) != scope.id { watchedCount = 0 }
+    }
+
     func attach(account: AccountStore, library: LibraryStore, resume: ResumeStore) {
         self.account = account
         self.library = library
         self.resume = resume
-        dirty = Set(UserDefaults.standard.stringArray(forKey: Self.dirtyKey) ?? [])
+        dirty = Set(UserDefaults.standard.stringArray(forKey: dirtyKey) ?? [])
         library.onChange = { [weak self] id in self?.markDirty(id) }
         resume.onChange = { [weak self] id in self?.markDirty(id) }
     }
 
-    private func persistDirty() { UserDefaults.standard.set(Array(dirty), forKey: Self.dirtyKey) }
+    private func persistDirty() { UserDefaults.standard.set(Array(dirty), forKey: dirtyKey) }
 
     /// Drop every pending local change. Called when write-back is turned off and on sign-out, so a pull is
     /// never held back by edits that will now never be pushed.
@@ -71,7 +117,7 @@ final class LibrarySync {
 
     /// Called whenever a title's library or progress changes locally.
     func markDirty(_ metaId: String) {
-        guard Features.writesToStremioAccount, isSignedIn || Self.fixture != nil else { return }
+        guard Features.writesToStremioAccount, syncsHistory || Self.fixture != nil, isSignedIn || Self.fixture != nil else { return }
         dirty.insert(metaId)
         persistDirty()
         pushTask?.cancel()
@@ -95,12 +141,14 @@ final class LibrarySync {
     func syncNow() async {
         Log.sync.info("syncNow: attached=\(self.library != nil, privacy: .public) signedIn=\(self.isSignedIn, privacy: .public) fixture=\(Self.fixture?.count ?? -1, privacy: .public)")
         guard let library, let resume, !isSyncing else { return }
+        guard syncsHistory || Self.fixture != nil else { forgetAccountHistory(); return }
         guard isSignedIn || Self.fixture != nil, let key = account?.authKey ?? (Self.fixture != nil ? "fixture" : nil) else { return }
         isSyncing = true
         defer { isSyncing = false }
         do {
             let remote: [RemoteLibraryItem]
             if let fixture = Self.fixture { remote = fixture } else { remote = try await StremioAPI.libraryItems(authKey: key) }
+            guard syncsHistory || Self.fixture != nil else { return }   // switched off while the request was out
             remoteCache = Dictionary(remote.map { ($0.id, $0) }, uniquingKeysWith: { a, b in (a.mtime ?? .distantPast) >= (b.mtime ?? .distantPast) ? a : b })
             // Read-only is the default, and must stay purely read-only: the pending set (which merge skips)
             // only ever holds real local edits, which `markDirty` queues solely when write-back is on. So with
@@ -116,7 +164,7 @@ final class LibrarySync {
             }
             watchedCount = remoteCache.values.filter { Self.isWatched($0) }.count
             watchedIds = Set(remoteCache.values.filter { (!$0.removed || $0.temp) && ($0.state.timesWatched > 0 || $0.state.flaggedWatched > 0) }.map(\.id))
-            UserDefaults.standard.set(watchedCount, forKey: "Trove.sync.watched")
+            UserDefaults.standard.set(watchedCount, forKey: watchedKey)
             lastSynced = Date()
             lastError = nil
             Log.sync.info("pulled \(remote.count, privacy: .public) items; \(result.added, privacy: .public) added, \(result.resumed, privacy: .public) resumed, \(result.localNewer.count, privacy: .public) to push")
@@ -199,7 +247,7 @@ final class LibrarySync {
     // MARK: Push
 
     private func pushDirty() async {
-        guard Features.writesToStremioAccount else { return }
+        guard Features.writesToStremioAccount, syncsHistory || Self.fixture != nil else { return }
         guard let library, let resume, !dirty.isEmpty else { return }
         let ids = dirty
         let now = Date()

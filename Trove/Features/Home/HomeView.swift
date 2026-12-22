@@ -1,41 +1,5 @@
 import SwiftUI
 
-struct MetaRoute: Hashable {
-    let addon: Addon
-    let item: MetaItem
-    /// Open the title page straight into its sources view (Play on a film).
-    var openSources = false
-    /// Open straight to the sources for this episode (a show's next unwatched episode).
-    var openEpisode: String? = nil
-}
-
-/// A title in the band, remembering which addon served it.
-struct BandEntry: Identifiable {
-    let addon: Addon
-    let item: MetaItem
-    /// Catalog id it came from.
-    var source = ""
-    var id: String { addon.id + "|" + item.id }
-}
-
-/// Remembers which titles the banner recently led with, so suggestions rotate instead of repeating.
-enum ShownHistory {
-    private static let key = "Trove.shown.v1"
-    static var ids: [String] { UserDefaults.standard.stringArray(forKey: key) ?? [] }
-    static func record(_ new: [String]) {
-        var all = ids.filter { !new.contains($0) } + new
-        if all.count > 240 { all.removeFirst(all.count - 240) }   // keep the list small (tvOS defaults are tiny)
-        UserDefaults.standard.set(all, forKey: key)
-    }
-}
-
-/// One titled, horizontally scrolling row below the hero.
-struct BrowseRow: Identifiable {
-    let id: String
-    let title: String
-    let entries: [BandEntry]
-}
-
 /// Spec §1/§3: the home screen *is* the selected title. Artwork fills the frame,
 /// the whole background re-tints from it, and the only list is the bottom band.
 struct HomeView: View {
@@ -83,31 +47,9 @@ struct HomeView: View {
     /// Movies, TV Shows and the rest are one press away from anywhere on Home (the old top-right chrome was a
     /// geometric dead-end from the rows). Lives as a leading overlay, so it shows only on Home and never over a
     /// pushed Detail/Player or a presented cover.
-    private enum RailItem: String, CaseIterable, Identifiable {
-        case home = "Home", search = "Search", movies = "Movies", shows = "TV Shows", library = "Library", settings = "Settings", profile = "Profile"
-        var id: String { rawValue }
-        var icon: String {
-            switch self {
-            case .home: return "house.fill"
-            case .search: return "magnifyingglass"
-            case .movies: return "film.stack"
-            case .shows: return "tv"
-            case .library: return "square.stack"
-            case .settings: return "puzzlepiece.extension"
-            case .profile: return "person.crop.circle"
-            }
-        }
-    }
-
-    private var railExpanded: Bool { if case .rail = focused { return true } else { return false } }
-    /// A full-height sidebar flush to the leading edge. Collapsed it is a slim icon column; focused it widens to
-    /// show labels, and the content reserves the extra width so the expansion pushes it right instead of covering
-    /// it (Apple TV / Netflix behaviour). The band is a translucent wash so the hero reads through it.
-    // The icon column / expanded panel width, measured INSIDE the TV-safe area. The band itself runs from the
-    // physical screen edge (through the overscan margin) to the right of this, so it is always flush left.
-    private let railCollapsedCol: CGFloat = 58
-    private let railExpandedCol: CGFloat = 288
-    private var railCol: CGFloat { railExpanded ? railExpandedCol : railCollapsedCol }
+    /// A slim icon column flush to the leading edge. It never widens: the focused entry pops its label out over the page.
+    // The column is measured INSIDE the TV-safe area; its shade runs on out to the physical screen edge.
+    private let railCol: CGFloat = 58
     private let railGap: CGFloat = 36
     /// How far to pull the bar back out toward the physical edge, into the TV-safe margin, so the icons hug the
     /// left rather than floating a full safe-inset in. (The overlay's own origin is already the safe-area edge.)
@@ -132,9 +74,8 @@ struct HomeView: View {
     private var selected: BandEntry? { entries.first { $0.id == selectedId } ?? allEntries.first { $0.id == selectedId } ?? entries.first }
     private var tint: TitleTint { selected.flatMap { tints[$0.id] } ?? .fallback }
     private var ink: HeroInk {
-        var i = HeroInk.forArt(leftLuma: tint.leftLuma)
-        // Eyebrow text takes the artwork's accent: lightened on dark art, deepened on bright art.
-        i.accent = i.bright ? tint.accent.mix(with: .black, by: 0.45) : tint.accent.mix(with: .white, by: 0.12)
+        var i = HeroInk.light
+        i.accent = tint.accent.mix(with: .white, by: 0.12)   // eyebrow text takes the artwork's accent
         return i
     }
 
@@ -155,8 +96,6 @@ struct HomeView: View {
                             .padding(.leading, railContentInset)   // sit beside the bar, same as the hero
                             .frame(width: geo.size.width + inset.leading + inset.trailing)
                     }
-                    // Content slides with the bar so the expansion never lands on top of the hero or a tile.
-                    .animation(Theme.Motion.focus, value: railExpanded)
                 }
                 .ignoresSafeArea()
                 // One continuous ground for the whole page: the rows sit directly on it (no separate slab).
@@ -236,8 +175,11 @@ struct HomeView: View {
         .onChange(of: entries.isEmpty) { _, empty in
             // Only seed focus if the user isn't already somewhere: the chrome buttons are
             // focusable while the feed loads, and this used to yank focus off them.
-            if !empty, focused == nil { focused = .resume }
+            // While the feed loads only the sidebar can take focus, so tvOS parks it on the first entry. Move on to
+            // Play unless the viewer has gone somewhere themselves.
+            if !empty, focused == nil || focused == .rail(RailItem.allCases[0].id) { focused = .resume }
         }
+        .defaultFocus($focused, .resume)
         .onChange(of: category) { _, _ in refreshShelf() }
         .onChange(of: shuffleID) { _, _ in refreshShelf() }
         // The hero is whatever tile you're on: focus a shelf tile and the banner becomes that title (after a short settle,
@@ -305,16 +247,18 @@ struct HomeView: View {
         .animation(.easeInOut(duration: 0.8), value: selectedId)
     }
 
-    /// Full-bleed artwork that crossfades (and drifts a little) between slides, with a scrim only
-    /// where text needs it. The scrim is light on bright artwork so dark text stays legible.
+    /// Full-bleed artwork that crossfades (and drifts a little) between slides, shaded where the text sits.
     private func art(_ e: BandEntry) -> some View {
         let url = (e.item.landscapeArt).flatMap(URL.init(string:))
-        let scrim = ink.scrim
+        // A faint wash of the title's own dark tone over near-black: depth without greying the picture.
+        let shade = Theme.pitch.mix(with: tint.deep, by: 0.45)
         return ZStack {
             Color.clear.overlay { HeroImage(url: url, fallback: e.item.poster.flatMap(URL.init(string:)), metaId: e.item.id) }.clipped()
-            LinearGradient(stops: [.init(color: ink.bright ? scrim.opacity(0.94) : tint.deep.opacity(0.88), location: 0),
-                                   .init(color: ink.bright ? scrim.opacity(0.72) : tint.deep.opacity(0.52), location: 0.34),
-                                   .init(color: .clear, location: 0.64)],
+            // Bright artwork is turned down overall, so it reads as a picture rather than a glare.
+            Theme.pitch.opacity(min(0.3, max(0, tint.leftLuma - 0.25) * 0.55))
+            LinearGradient(stops: [.init(color: shade.opacity(0.95), location: 0),
+                                   .init(color: shade.opacity(0.7), location: 0.36),
+                                   .init(color: .clear, location: 0.68)],
                            startPoint: .leading, endPoint: .trailing)
             // Fully the page's own black at the very bottom edge, so the hero melts into the rows below with no seam;
             // lighter than before everywhere above it.
@@ -336,13 +280,13 @@ struct HomeView: View {
             Text(eyebrow(e)).font(Theme.Font.ui(23, .bold)).tracking(4.6).lineLimit(1)
                 .foregroundStyle(ink.accent)
             Text(e.item.name)
-                .shadow(color: (ink.bright ? Color.white : Color.black).opacity(0.35), radius: 14)
+                .shadow(color: Color.black.opacity(0.35), radius: 14)
                 .font(Theme.Font.display(Self.titleSize(e.item.name)))
                 .tracking(-0.035 * 100).lineLimit(2).minimumScaleFactor(0.6)
                 .foregroundStyle(ink.ink)
             if let d = e.item.description {
                 Text(d).font(Theme.Font.ui(26)).foregroundStyle(ink.soft)
-                    .shadow(color: (ink.bright ? Color.white : Color.black).opacity(0.4), radius: 8)
+                    .shadow(color: Color.black.opacity(0.4), radius: 8)
                     .lineSpacing(5).lineLimit(2).frame(maxWidth: 840, alignment: .leading)
             }
             metaRow(e)
@@ -401,71 +345,82 @@ struct HomeView: View {
         .focusSection()
     }
 
-    // The wordmark only: Search, Your Trove, Settings and Profile moved to the side rail, which the remote
-    // can always reach with Left. (The old top-right icon cluster had no geometric path from the rows and
-    // needed load-bearing onMoveCommand hops; the rail removes the need for them.)
+    // The wordmark, and Search in the middle where it's one press up from the banner. The sidebar keeps its own
+    // Search for when you're further down the page.
     private var chrome: some View {
-        HStack {
+        ZStack {
             TroveWordmark(size: 48, color: Theme.bone).shadow(color: .black.opacity(0.5), radius: 10)
-            Spacer()
+                .frame(maxWidth: .infinity, alignment: .leading)
+            searchBar
         }
         .padding(.horizontal, Theme.Spacing.edgePadding)
-        .padding(.top, 54)
+        .padding(.top, 40)
+        // The whole width counts as one target, so Up finds the bar from a button at either side.
+        .focusSection()
+    }
+
+    private var searchBar: some View {
+        Button { showSearch = true } label: {
+            FocusLabel { f in
+                HStack(spacing: 16) {
+                    Image(systemName: "magnifyingglass").font(.system(size: 26, weight: .semibold))
+                    Text("Search films and shows").font(Theme.Font.ui(25, .medium))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(f ? Theme.pitch : Theme.bone.opacity(0.85))
+                .padding(.horizontal, 30)
+                .frame(width: 560, height: 68)
+                .background(Capsule().fill(f ? Theme.bone : Color.black.opacity(0.45)))
+                .overlay(Capsule().stroke(Color.white.opacity(f ? 0 : 0.18), lineWidth: 1.5))
+                .shadow(color: .black.opacity(f ? 0.55 : 0.3), radius: f ? 24 : 12, y: 8)
+                .scaleEffect(f ? 1.06 : 1)
+                .animation(Theme.Motion.focusPop, value: f)
+            }
+        }
+        .buttonStyle(BareStyle()).focusEffectDisabled()
+        .accessibilityLabel("Search films and shows")
+        .focused($focused, equals: .search)
+    }
+
+    /// Which sidebar entry matches what Home is showing.
+    private var currentRailItem: RailItem? {
+        switch category {
+        case "Tonight": .home
+        case "Movies": .movies
+        case "Series": .shows
+        default: nil
+        }
     }
 
     private var sideRail: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 8) {
             ForEach(RailItem.allCases) { item in
                 Button { openRail(item) } label: {
                     FocusLabel { f in
-                        HStack(spacing: 20) {
-                            railIcon(item, focused: f).frame(width: 40, height: 40)
-                            if railExpanded {
-                                Text(item.rawValue).font(Theme.Font.ui(25, .semibold))
-                                    .foregroundStyle(f ? Theme.pitch : Theme.bone).lineLimit(1).fixedSize()
-                                    .transition(.opacity)
-                            }
-                        }
-                        .padding(.horizontal, railExpanded ? 18 : 0)
-                        .frame(maxWidth: .infinity, alignment: railExpanded ? .leading : .center)
-                        .frame(height: 56)
-                        .background { if f { Capsule().fill(tint.accent) } }
-                        .animation(Theme.Motion.focus, value: f)
+                        RailRow(item: item, focused: f, current: item == currentRailItem,
+                                accent: tint.accent, profile: profile)
                     }
                 }
                 .buttonStyle(BareStyle()).focusEffectDisabled()
                 .accessibilityLabel(item.rawValue)
                 .focused($focused, equals: .rail(item.rawValue))
+                .padding(.top, item.gapBefore)
             }
         }
-        .padding(.trailing, railExpanded ? 18 : 0)
-        .frame(width: railCol, alignment: .leading)
+        .frame(width: railCol)
         .frame(maxHeight: .infinity, alignment: .center)
         .background {
-            // A translucent wash carried out to the physical leading edge: darkest at the edge so the icons stay
-            // legible, fading to clear on the inner side so the hero artwork reads through and the bar belongs to it.
-            ZStack(alignment: .trailing) {
-                LinearGradient(colors: [Theme.pitch.opacity(railExpanded ? 0.9 : 0.5),
-                                        Theme.pitch.opacity(railExpanded ? 0.55 : 0.0)],
-                               startPoint: .leading, endPoint: .trailing)
-                if railExpanded { Rectangle().fill(Theme.hair).frame(width: 1) }
-            }
-            .ignoresSafeArea()
+            // A shade carried out to the physical leading edge, so the icons stay legible over bright artwork.
+            LinearGradient(stops: [.init(color: Theme.pitch.opacity(0.88), location: 0),
+                                   .init(color: Theme.pitch.opacity(0.66), location: 0.62),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: .leading, endPoint: .trailing)
+                .padding(.trailing, -44)
+                .ignoresSafeArea()
         }
         // Pull the whole bar back toward the physical edge so the icons hug the left, not a full safe-inset in.
         .padding(.leading, -railEdgePull)
-        .animation(Theme.Motion.focus, value: railExpanded)
         .focusSection()
-    }
-
-    @ViewBuilder private func railIcon(_ item: RailItem, focused f: Bool) -> some View {
-        if item == .profile {
-            AvatarView(profile: profile).frame(width: 42, height: 42)
-                .overlay(Circle().inset(by: -4).stroke(f ? Theme.pitch : .clear, lineWidth: 3))
-        } else {
-            Image(systemName: item.icon).font(.system(size: 27, weight: .semibold))
-                .foregroundStyle(f ? Theme.pitch : Theme.bone)
-        }
     }
 
     /// Vertical slide counter on the left edge (current position among the banner slides).
@@ -818,9 +773,11 @@ struct HomeView: View {
         // anime) filled from the add-ons, then personalised from watching, the library and the Stremio account.
         let signals = await TasteSignals.collect(taste: taste, library: library, resume: resume, sync: sync)
         let planned = await HomePlanner.build(pool: pool, signals: signals, shown: Set(ShownHistory.ids), client: client)
+        // A restarted load (the add-on list changed) leaves this one half fetched; the new one replaces it.
+        guard !Task.isCancelled else { return nil }
         Log.perf.info("planner: \(planned.rows.count, privacy: .public) rows, signals=\(signals.strength, privacy: .public)")
         guard !planned.entries.isEmpty else { return applyToUI ? nil : planned }
-        HomeFeedCache.save(HomeFeedCache.snapshot(entries: planned.entries, pool: planned.pool, rows: planned.rows))   // shown at the next launch
+        HomeFeedCache.save(HomeFeedCache.snapshot(entries: planned.entries, pool: planned.pool, rows: planned.rows), scope: .current)   // shown at the next launch
         guard applyToUI else { return planned }
         entries = planned.entries
         allEntries = planned.pool
@@ -855,6 +812,10 @@ struct HomeView: View {
         refreshShelf()   // every path that applies a feed ends here, so the shelf never shows the old pool
         if selectedId == nil { selectedId = entries.first?.id }
         #if DEBUG
+        // TROVE_DEBUG_RAIL=<item> opens the sidebar on that item (screenshots can't press the remote).
+        if let item = ProcessInfo.processInfo.environment["TROVE_DEBUG_RAIL"] {
+            Task { try? await Task.sleep(for: .seconds(3)); focused = item == "off" ? .resume : item == "searchbar" ? .search : .rail(item) }
+        }
         // TROVE_DEBUG_SLIDE=n shows banner slide n and stops the rotation (for checking each slide).
         if let v = ProcessInfo.processInfo.environment["TROVE_DEBUG_SLIDE"], let n = Int(v), entries.indices.contains(n) { selectedId = entries[n].id }
         // TROVE_DEBUG_OPEN_FILM=<id> opens that film's page.

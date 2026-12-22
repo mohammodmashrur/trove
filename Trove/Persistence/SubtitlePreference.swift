@@ -4,8 +4,8 @@ import AetherEngineKit
 /// Subtitles are ON by default (in the viewer's language); choosing "Off" in the player is
 /// remembered, as is the last language picked. Stored in UserDefaults (tvOS-safe).
 enum SubtitlePreference {
-    private static let enabledKey = "Trove.subtitles.enabled"
-    private static let languageKey = "Trove.subtitles.language"
+    private static var enabledKey: String { ProfileScope.current.key("Trove.subtitles.enabled") }
+    private static var languageKey: String { ProfileScope.current.key("Trove.subtitles.language") }
 
     static var enabled: Bool {
         get { UserDefaults.standard.object(forKey: enabledKey) as? Bool ?? true }

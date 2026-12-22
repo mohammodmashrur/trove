@@ -11,7 +11,7 @@ struct LastSourceRecord: Codable, Equatable {
 }
 
 enum LastSource {
-    private static let key = "Trove.lastSource.v1"
+    private static var key: String { ProfileScope.current.key("Trove.lastSource.v1") }
 
     private static func all() -> [String: LastSourceRecord] {
         guard let data = UserDefaults.standard.data(forKey: key),
@@ -25,7 +25,7 @@ enum LastSource {
         guard !metaId.isEmpty else { return }
         var map = all()
         map[metaId] = LastSourceRecord(bingeGroup: stream.behaviorHints?.bingeGroup, name: stream.name,
-                                       resolution: SourceList.label(stream.quality.resolution),
+                                       resolution: SourceText.label(stream.quality.resolution),
                                        filename: stream.behaviorHints?.filename, savedAt: Date())
         // Keep the newest few hundred titles.
         if map.count > 300 { for (k, _) in map.sorted(by: { $0.value.savedAt < $1.value.savedAt }).prefix(map.count - 300) { map[k] = nil } }
@@ -37,6 +37,6 @@ enum LastSource {
     static func matches(_ s: StreamItem, _ r: LastSourceRecord) -> Bool {
         if let g = r.bingeGroup, !g.isEmpty { return s.behaviorHints?.bingeGroup == g }
         guard let name = r.name, !name.isEmpty else { return false }
-        return s.name == name && SourceList.label(s.quality.resolution) == r.resolution
+        return s.name == name && SourceText.label(s.quality.resolution) == r.resolution
     }
 }

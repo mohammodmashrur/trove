@@ -66,7 +66,9 @@ enum MetaExtrasLoader {
     }
 
     /// Titles like this one: the top of the catalog for the title's genres, ranked by genres in common.
-    static func similar(type: String, genres: [String], excluding id: String) async -> [MetaItem] {
+    static func similar(type: String, genres: [String], people: [String] = [], excluding id: String) async -> [MetaItem] {
+        // Cinemeta's genre names, whatever the source called them.
+        let genres = Recommender.genres(genres)
         let picks = Array(genres.prefix(2))
         guard !picks.isEmpty else { return [] }
         let client = AddonClient()
@@ -80,10 +82,14 @@ enum MetaExtrasLoader {
             for await items in group { pool.append(contentsOf: items) }
         }
         var seen = Set<String>([id])
-        let want = Set(genres)
-        return pool.filter { $0.poster != nil || $0.background != nil }
+        let want = Set(genres), who = Set(people)
+        // Shared director or actors first, then shared genres, with the rating settling the rest.
+        func score(_ item: MetaItem) -> Double {
+            Double(who.intersection(item.people).count * 3 + want.intersection(Recommender.genres(item.genres)).count) + Recommender.quality(item)
+        }
+        return pool.filter { ($0.poster != nil || $0.background != nil) && !Recommender.isFiller($0, liked: [:]) }
             .filter { seen.insert($0.id).inserted }
-            .sorted { Set($0.genres ?? []).intersection(want).count > Set($1.genres ?? []).intersection(want).count }
+            .sorted { score($0) > score($1) }
             .prefix(16).map { $0 }
     }
 }

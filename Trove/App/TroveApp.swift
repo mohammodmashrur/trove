@@ -2,21 +2,15 @@ import SwiftUI
 
 @main
 struct TroveApp: App {
-    @State private var addonStore = AddonStore()
-    @State private var account = AccountStore()
-    @State private var taste = TasteModel()
-    @State private var library = LibraryStore()
-    @State private var profile = ProfileStore()
-    @State private var resume = ResumeStore()
-    @State private var sync = LibrarySync()
-    @State private var addonSync = AddonSync()
+    @State private var addonStore: AddonStore
+    @State private var profiles: Profiles
     @State private var showLaunchAnimation = true
 
     init() {
         // The Keychain can outlive the app on a device. On the first launch of a fresh install, clear what an earlier install left
         // (the sign-in key, saved source addresses) so a reinstall really starts clean.
         if !UserDefaults.standard.bool(forKey: "Trove.install.marker") {
-            Keychain.delete("authKey"); Keychain.delete("addonURLs")
+            Keychain.deleteAll()
             UserDefaults.standard.set(true, forKey: "Trove.install.marker")
         }
         #if DEBUG
@@ -27,23 +21,30 @@ struct TroveApp: App {
             UserDefaults.standard.synchronize()
         }
         #endif
+        // Created after the clean-up above, so nothing reads a key that is about to be wiped.
+        let store = AddonStore()
+        _addonStore = State(initialValue: store)
+        _profiles = State(initialValue: Profiles(addonStore: store))
     }
 
     var body: some Scene {
         WindowGroup {
             ZStack {
                 Theme.pitch.ignoresSafeArea()   // never the system's light ground, whatever the TV's appearance setting
-                RootView(addonStore: addonStore, account: account)
-                    .environment(taste)
-                    .environment(library)
-                    .environment(profile)
-                    .environment(resume)
-                    .environment(sync)
-                    .environment(addonSync)
-                    .task {
-                        sync.attach(account: account, library: library, resume: resume)
-                        addonSync.attach(store: addonStore, account: account)   // pulls and pushes only while the setting is on
-                    }
+                if profiles.choosing {
+                    ProfilePicker(profiles: profiles)
+                } else {
+                    let session = profiles.active
+                    RootView(addonStore: addonStore, account: session.account)
+                        .environment(session.taste)
+                        .environment(session.library)
+                        .environment(session.profile)
+                        .environment(session.resume)
+                        .environment(session.librarySync)
+                        .environment(profiles.addonSync)
+                        .environment(profiles)
+                        .id(session.scope)   // a different person: every screen and its tasks start over
+                }
 
                 if showLaunchAnimation {
                     LaunchAnimationView { showLaunchAnimation = false }

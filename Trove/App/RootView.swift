@@ -24,6 +24,7 @@ struct RootView: View {
 
     var body: some View {
         content
+            .modifier(HistoryQuestion(account: account))
             .environment(\.accent, AppAccent.shared.color)
             // Coming back to the app (or waking the TV) syncs straight away instead of waiting for the next minute.
             .onChange(of: scenePhase) { _, phase in

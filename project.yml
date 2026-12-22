@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.rs.trove
   deploymentTarget:
     tvOS: "18.0"
+    iOS: "18.0"
   createIntermediateGroups: true
 
 packages:
@@ -38,8 +39,8 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.rs.trove
-        MARKETING_VERSION: "1.3.0"
-        CURRENT_PROJECT_VERSION: "4"
+        MARKETING_VERSION: "1.4.0"
+        CURRENT_PROJECT_VERSION: "5"
         CODE_SIGN_STYLE: Automatic
         SWIFT_VERSION: "6.0"
         # SwiftUI evaluates view bodies on its async render thread while animations run; Swift 6's runtime
@@ -51,3 +52,63 @@ targets:
         # AetherEngine's binary deps (LibDovi, LibTrueHD) ship no x86_64 Simulator
         # slice; Apple Silicon Macs only need arm64 Simulator anyway.
         "EXCLUDED_ARCHS[sdk=appletvsimulator*]": x86_64
+
+  # iPhone app. Shares the data, sync and playback core with the TV app; all screens live in TroveMobile/.
+  TroveMobile:
+    type: application
+    platform: iOS
+    deploymentTarget: "18.0"
+    sources:
+      - path: TroveMobile
+      - path: Trove/Models
+      - path: Trove/Networking
+      - path: Trove/Persistence
+      - path: Trove/Resources
+      - path: Trove/App/AppAccent.swift
+      - path: Trove/App/Atmosphere.swift
+      - path: Trove/App/Motion.swift
+      - path: Trove/Features/Player/SubtitleOverlay.swift
+      - path: Trove/App/Avatars.swift
+      - path: Trove/App/CachedImage.swift
+      - path: Trove/App/SubjectFinder.swift
+      - path: Trove/App/Features.swift
+      - path: Trove/App/ProfilePicker.swift
+      - path: Trove/App/Log.swift
+      - path: Trove/App/Theme.swift
+      - path: Trove/App/TintExtractor.swift
+      - path: Trove/App/TroveMark.swift
+      - path: Trove/App/PrivacyInfo.xcprivacy
+      - path: Trove/Features/Legal/LegalContent.swift
+      - path: Trove/Features/Player/SkipMarker.swift
+    dependencies:
+      - package: AetherEngineKit
+    info:
+      path: TroveMobile/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UIAppFonts: [Bricolage.ttf, Inter.ttf]
+        CFBundleDisplayName: Trove
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UIUserInterfaceStyle: Dark
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        NSAppTransportSecurity:
+          NSAllowsArbitraryLoadsForMedia: true
+          NSAllowsLocalNetworking: true
+        NSLocalNetworkUsageDescription: Trove connects to sources you add that run on your home network.
+        ITSAppUsesNonExemptEncryption: false
+    settings:
+      base:
+        PRODUCT_NAME: Trove
+        PRODUCT_BUNDLE_IDENTIFIER: com.rs.trove
+        MARKETING_VERSION: "1.4.0"
+        CURRENT_PROJECT_VERSION: "5"
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_VERSION: "6.0"
+        OTHER_SWIFT_FLAGS: "$(inherited) -Xfrontend -disable-dynamic-actor-isolation"
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        "EXCLUDED_ARCHS[sdk=iphonesimulator*]": x86_64

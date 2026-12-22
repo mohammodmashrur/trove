@@ -16,13 +16,14 @@ final class AccountStore {
     private(set) var lastError: String?
     private(set) var isSyncing = false
 
-    private static let authKeyKeychainKey = "authKey"
+    private let authKeyKeychainKey: String
     private var pollTask: Task<Void, Never>?
     /// Pairing codes are short-lived; stop showing a dead QR after this long.
     private static let codeLifetime: TimeInterval = 300
 
-    init() {
-        if let savedKey = Keychain.get(Self.authKeyKeychainKey) {
+    init(scope: ProfileScope) {
+        authKeyKeychainKey = scope.key("authKey")
+        if let savedKey = Keychain.get(authKeyKeychainKey) {
             authKey = savedKey
             status = .signedIn(email: nil)
         }
@@ -71,7 +72,7 @@ final class AccountStore {
                     do {
                         let key = try await StremioAPI.readLink(code: linkInfo.code)
                         authKey = key
-                        Keychain.set(key, for: Self.authKeyKeychainKey)
+                        Keychain.set(key, for: authKeyKeychainKey)
                         status = .signedIn(email: nil)
                         return
                     } catch StremioAPI.APIClientError.notReady {
@@ -110,7 +111,7 @@ final class AccountStore {
         pollTask?.cancel()
         authKey = nil
         userEmail = nil
-        Keychain.delete(Self.authKeyKeychainKey)
+        Keychain.delete(authKeyKeychainKey)
         status = .signedOut
     }
 

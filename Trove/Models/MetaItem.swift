@@ -35,11 +35,13 @@ struct MetaItem: Decodable, Identifiable, Sendable {
     let releaseInfo: String?
     let imdbRating: String?
     let genres: [String]?
+    let director: [String]?
+    let cast: [String]?
     @LossyArray var videos: [Video]
 
     enum CodingKeys: String, CodingKey {
         case id, type, name, poster, background, logo, description
-        case releaseInfo, imdbRating, genres, videos
+        case releaseInfo, imdbRating, genres, genre, videos, director, cast
     }
 
     init(from decoder: Decoder) throws {
@@ -55,7 +57,12 @@ struct MetaItem: Decodable, Identifiable, Sendable {
         releaseInfo = try container.decodeIfPresent(String.self, forKey: .releaseInfo)
         // Some addons send imdbRating as a number instead of a string.
         imdbRating = try container.decodeIfPresent(LossyString.self, forKey: .imdbRating)?.value
+        // TMDB's catalogues send `genre`, Cinemeta sends both.
         genres = try container.decodeIfPresent([String].self, forKey: .genres)
+            ?? (try? container.decodeIfPresent([String].self, forKey: .genre))
+        // Not every source sends these as lists; a different shape just means we don't know.
+        director = try? container.decodeIfPresent([String].self, forKey: .director)
+        cast = try? container.decodeIfPresent([String].self, forKey: .cast)
         videos = try container.decodeIfPresent(LossyArray<Video>.self, forKey: .videos)?.wrappedValue ?? []
     }
 }
@@ -69,6 +76,8 @@ extension MetaItem: Encodable {
         try c.encodeIfPresent(logo, forKey: .logo); try c.encodeIfPresent(description, forKey: .description)
         try c.encodeIfPresent(releaseInfo, forKey: .releaseInfo); try c.encodeIfPresent(imdbRating, forKey: .imdbRating)
         try c.encodeIfPresent(genres, forKey: .genres)
+        try c.encodeIfPresent(director.map { Array($0.prefix(2)) }, forKey: .director)
+        try c.encodeIfPresent(cast.map { Array($0.prefix(4)) }, forKey: .cast)
     }
 }
 
@@ -96,6 +105,7 @@ extension MetaItem {
         self.poster = poster; self.background = background; self.logo = nil
         self.description = description; self.releaseInfo = releaseInfo; self.imdbRating = nil
         self.genres = genres
+        self.director = nil; self.cast = nil
         self._videos = LossyArray(wrappedValue: [])
     }
 }

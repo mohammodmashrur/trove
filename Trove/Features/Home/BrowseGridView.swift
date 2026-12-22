@@ -1,11 +1,5 @@
 import SwiftUI
 
-/// Where a "See all" tap goes: one Home row (a genre, a category, new releases...) as a full grid.
-struct BrowseRoute: Hashable {
-    let rowId: String
-    let title: String
-}
-
 /// Everything in one Home row, as a grid that keeps loading more as you scroll down (the same catalogs, deeper pages).
 struct BrowseGridView: View {
     let route: BrowseRoute

@@ -16,18 +16,15 @@ struct TreasureGlow: View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
             ZStack {
-                blob(accent.mix(with: .white, by: 0.4).opacity(0.95), accent.mix(with: .black, by: 0.2).opacity(0.5),
+                blob(accent.opacity(0.75), accent.mix(with: .black, by: 0.55).opacity(0.4),
                      size: CGSize(width: w * 0.78, height: w * 0.5),
                      at: CGPoint(x: w * 0.28 + (a ? 110 : 0), y: h * 1.04 + (a ? -60 : 0)))
-                blob(accent.shifted(hue: 0.025).mix(with: .white, by: 0.2).opacity(0.85), accent.shifted(hue: 0.04).mix(with: .black, by: 0.3).opacity(0.42),
+                blob(accent.shifted(hue: 0.035).mix(with: .black, by: 0.2).opacity(0.7), accent.shifted(hue: 0.05).mix(with: .black, by: 0.6).opacity(0.34),
                      size: CGSize(width: w * 0.56, height: w * 0.4),
                      at: CGPoint(x: w * 0.86 + (b ? -100 : 0), y: h * 1.02 + (b ? -70 : 0)))
-                blob(accent.mix(with: .white, by: 0.55).opacity(0.5), accent.opacity(0.22),
-                     size: CGSize(width: w * 0.4, height: w * 0.32),
-                     at: CGPoint(x: w * 0.36 + (c ? 130 : 0), y: h * 0.08 + (c ? 90 : 0)))
-                blob(accent.shifted(hue: -0.025).opacity(0.46), accent.shifted(hue: -0.04).mix(with: .black, by: 0.25).opacity(0.2),
+                blob(accent.shifted(hue: -0.03).mix(with: .black, by: 0.35).opacity(0.3), accent.shifted(hue: -0.04).mix(with: .black, by: 0.6).opacity(0.14),
                      size: CGSize(width: w * 0.32, height: w * 0.32),
-                     at: CGPoint(x: w * 0.82 + (a ? -90 : 0), y: h * 0.4 + (b ? 100 : 0)))
+                     at: CGPoint(x: w * 0.82 + (c ? -90 : 0), y: h * 0.45 + (c ? 100 : 0)))
             }
             // No blur: each blob is already a feathered radial gradient, and a full-screen blur re-run every frame
             // behind an endlessly drifting glow was the biggest cost on the TV. The blend is one cheap layer.
@@ -88,24 +85,17 @@ extension View {
     }
 }
 
-/// Text and control colours that suit the artwork behind them: dark ink on bright art, light on dark.
+/// Text and control colours over hero artwork. Always light on dark: bright artwork is shaded to suit the text,
+/// never the other way round, so no page turns pale.
 struct HeroInk: Equatable {
-    var bright: Bool
     var ink: Color
     var soft: Color
     var accent: Color
     var glass: Color
     var tick: Color
-    var scrim: Color
 
-    static let light = HeroInk(bright: false, ink: Theme.bone, soft: Theme.mist, accent: Theme.emberText,
-                               glass: Color.white.opacity(0.13), tick: Color(hex: 0x55535C), scrim: Theme.pitch)
-    static let dark = HeroInk(bright: true, ink: Color(hex: 0x111115), soft: Color(hex: 0x111115, opacity: 0.80),
-                              accent: Color(hex: 0xA8205A), glass: Color(hex: 0x111115, opacity: 0.10),
-                              tick: Color(hex: 0x111115, opacity: 0.30), scrim: Color(hex: 0xF4F1EA))
-
-    /// `leftLuma` is the brightness (0...1) of the artwork where the copy sits.
-    static func forArt(leftLuma: Double) -> HeroInk { leftLuma > 0.46 ? .dark : .light }
+    static let light = HeroInk(ink: Theme.bone, soft: Theme.mist, accent: Theme.emberText,
+                               glass: Color.white.opacity(0.13), tick: Color(hex: 0x55535C))
 }
 
 private struct HeroInkKey: EnvironmentKey { static let defaultValue = HeroInk.light }
@@ -123,6 +113,11 @@ extension EnvironmentValues {
 }
 
 extension Color {
+    /// Button fill: the colour itself falling to a slightly warmer, deeper shade. No white mixed in, which turns it pastel.
+    var richFill: LinearGradient {
+        LinearGradient(colors: [self, shifted(hue: -0.025).mix(with: .black, by: 0.06)], startPoint: .top, endPoint: .bottom)
+    }
+
     /// Perceived brightness 0...1.
     var luma: Double {
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

@@ -4,5 +4,7 @@
 DerivedData/
 .swiftpm/
 .build/
-xcuserdata/
+Vendor/AetherEngineKit/.build/
+Vendor/AetherEngineKit/.swiftpm/
 *.xcuserstate
+xcuserdata/

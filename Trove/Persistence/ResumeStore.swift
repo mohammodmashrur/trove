@@ -36,10 +36,11 @@ final class ResumeStore {
     private(set) var revision = 0
     /// Fires with a title's id after a local save, so account sync can queue it.
     var onChange: ((String) -> Void)?
-    private static let key = "Trove.resume.v1"
+    private let key: String
 
-    init() {
-        if let data = UserDefaults.standard.data(forKey: Self.key),
+    init(scope: ProfileScope) {
+        key = scope.key("Trove.resume.v1")
+        if let data = UserDefaults.standard.data(forKey: key),
            let decoded = try? JSONDecoder().decode([ResumeEntry].self, from: data) { entries = decoded }
     }
 
@@ -107,6 +108,6 @@ final class ResumeStore {
     }
 
     private func persist() {
-        if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: Self.key) }
+        if let data = try? JSONEncoder().encode(entries) { UserDefaults.standard.set(data, forKey: key) }
     }
 }

@@ -16,21 +16,22 @@ final class TasteModel {
     }
 
     private(set) var events: [WatchEvent] = []
-    private static let key = "Trove.taste.v1"  // UserDefaults: tvOS can't rely on file storage
+    private let key: String  // UserDefaults: tvOS can't rely on file storage
     private static let halfLifeDays: Double = 21
 
-    init() {
+    init(scope: ProfileScope) {
+        key = scope.key("Trove.taste.v1")
         load()
     }
 
     private func load() {
-        guard let data = UserDefaults.standard.data(forKey: Self.key) else { return }
+        guard let data = UserDefaults.standard.data(forKey: key) else { return }
         events = (try? JSONDecoder().decode([WatchEvent].self, from: data)) ?? []
     }
 
     private func persist() {
         guard let data = try? JSONEncoder().encode(events) else { return }
-        UserDefaults.standard.set(data, forKey: Self.key)
+        UserDefaults.standard.set(data, forKey: key)
     }
 
     /// Call when playback ends/is abandoned. Below 15% is treated as a bounce

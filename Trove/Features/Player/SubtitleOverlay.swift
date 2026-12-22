@@ -8,6 +8,12 @@ struct SubtitleOverlay: View {
     /// Raise the captions while the transport controls are on screen so they never overlap.
     var lifted: Bool
 
+    #if os(tvOS)
+    private static let fontSize: CGFloat = 46, restPadding: CGFloat = 68, liftedPadding: CGFloat = 210, maxWidth: CGFloat = 1500, sidePadding: CGFloat = 60
+    #else
+    private static let fontSize: CGFloat = 19, restPadding: CGFloat = 24, liftedPadding: CGFloat = 96, maxWidth: CGFloat = 640, sidePadding: CGFloat = 24
+    #endif
+
     var body: some View {
         // ~10 Hz is plenty for caption timing and cheap.
         TimelineView(.periodic(from: .now, by: 0.1)) { _ in
@@ -25,7 +31,7 @@ struct SubtitleOverlay: View {
                 }
                 // The lift must come BEFORE the full-screen frame: applied after it, the padding only extended the view past the
                 // bottom of the screen and the captions never moved (which is why every earlier change did nothing).
-                .padding(.bottom, lifted ? 210 : 68)
+                .padding(.bottom, lifted ? Self.liftedPadding : Self.restPadding)
                 .frame(width: geo.size.width, height: geo.size.height, alignment: .bottom)
                 .animation(.easeOut(duration: 0.25), value: lifted)
             }
@@ -35,14 +41,14 @@ struct SubtitleOverlay: View {
 
     private func caption(_ text: Text) -> some View {
         text
-            .font(Theme.Font.ui(46, .semibold))
+            .font(Theme.Font.ui(Self.fontSize, .semibold))
             .foregroundStyle(.white)
             .multilineTextAlignment(.center)
             .lineSpacing(4)
             .shadow(color: .black, radius: 2, x: 0, y: 2)
             .shadow(color: .black.opacity(0.9), radius: 8, x: 0, y: 3)
-            .frame(maxWidth: 1500)
-            .padding(.horizontal, 60)
+            .frame(maxWidth: Self.maxWidth)
+            .padding(.horizontal, Self.sidePadding)
     }
 
     /// PGS / DVB bitmaps: placed where the disc authored them, scaled to the screen.

@@ -65,7 +65,6 @@ struct PlayerView: View {
     var body: some View {
         ZStack {
             Theme.background.ignoresSafeArea()
-                .task { if let a = route.artwork.flatMap(URL.init(string:)) { AppAccent.shared.set(await TintExtractor.shared.tint(for: a).accent) } }
 
             switch current.kind {
             case .direct(let url):
@@ -120,6 +119,7 @@ struct PlayerView: View {
                 }
             }
         }
+        .titleAccent(route.artwork.flatMap(URL.init(string:)))
         .onAppear {
             candidates = route.candidates
             subtitles = route.subtitles
@@ -224,7 +224,7 @@ struct PlayerView: View {
             return
         }
         remainingCandidates.removeFirst()
-        errorMessage = "That source didn't play. Trying \(SourceList.clean(next.displayName))…"
+        errorMessage = "That source didn't play. Trying \(SourceText.clean(next.displayName))…"
         // Re-entering via a new route keeps PlaybackSurface's .task(id:) honest.
         Task { @MainActor in
             guard let engine, case .direct(let url) = next.kind else { tryNextCandidate(); return }

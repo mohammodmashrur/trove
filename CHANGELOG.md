@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.4.0
+
+**iPhone**
+- Trove now runs on iPhone (iOS 18 or later): home, search, library, title pages, a touch player, and Stremio sign-in on Stremio's own web page with no QR code. Install it from the unsigned IPA or build it in Xcode.
+
+**Profiles**
+- Up to five profiles per device, each with its own history, library and recommendations, with a "Who's watching?" screen.
+- Only the primary profile syncs library and history with Stremio, so profiles sharing one account don't mix. This choice is kept per device: make just one person primary. Profiles don't sync between devices and have no passcode.
+
+**Look and navigation**
+- Title pages and the player take their colours from the artwork, on darker pages.
+- Apple TV: the sidebar pops up the selected item with its name, and there is a search bar at the top of Home.
+
+**Recommendations**
+- Suggestions and popular rows follow your taste more closely.
+
 ## 1.3.0
 
 **Home**
